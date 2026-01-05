@@ -4,7 +4,7 @@
 # =============================================================================
 
 # Target version to rollback to (REQUIRED)
-# rollback_target_version: "1.28.5"
+# rollback_target_version: "1.31.4"
 
 # Require confirmation before rollback
 rollback_require_confirmation: true

@@ -13,8 +13,8 @@ This checklist must be completed before initiating any Kubernetes cluster upgrad
   # Current version
   kubectl version --short
   
-  # Verify: 1.28.x → 1.29.x ✓
-  # Not: 1.27.x → 1.29.x ✗
+  # Verify: 1.31.x → 1.32.x ✓
+  # Not: 1.30.x → 1.32.x ✗
   ```
 
 - [ ] **Target version packages are available**

@@ -14,7 +14,7 @@
 #   ansible-playbook -i inventory/hosts playbooks/upgrade-control-plane.yml
 #
 # OPTIONS:
-#   --extra-vars "kubernetes_target_version=1.29.1"
+#   --extra-vars "kubernetes_target_version=1.32.0"
 #   --extra-vars "upgrade_require_confirmation=false"  # Skip confirmations
 #   --check                                             # Dry run
 # =============================================================================

@@ -1,0 +1,61 @@
+---
+# =============================================================================
+# Repository Setup Playbook
+# =============================================================================
+# Sets up Kubernetes package repositories for the target version.
+# Run this BEFORE upgrading if moving to a new minor version.
+#
+# USAGE:
+#   ansible-playbook -i inventory/hosts playbooks/setup-repositories.yml
+#
+# This playbook:
+# 1. Adds the GPG key for the target Kubernetes version
+# 2. Configures the apt repository
+# 3. Verifies the target version is available
+# =============================================================================
+
+- name: Setup Kubernetes Repositories
+  hosts: k8s_cluster
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Display repository setup banner
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║                 KUBERNETES REPOSITORY SETUP                          ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  Target Version: {{ kubernetes_target_version }}                      ║
+          ║                                                                       ║
+          ║  This playbook will:                                                 ║
+          ║  1. Add Kubernetes GPG key for v{{ kubernetes_target_version.split('.')[0] }}.{{ kubernetes_target_version.split('.')[1] }}
+          ║  2. Configure apt repository                                         ║
+          ║  3. Verify package availability                                      ║
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+      run_once: true
+
+  tasks:
+    - name: Include repository setup tasks
+      ansible.builtin.include_tasks: ../roles/k8s-preflight-checks/tasks/setup-repo.yml
+
+  post_tasks:
+    - name: Display completion message
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║              REPOSITORY SETUP COMPLETE                               ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  All nodes configured for Kubernetes {{ kubernetes_target_version }} ║
+          ║                                                                       ║
+          ║  NEXT STEPS:                                                         ║
+          ║  1. Run preflight checks: validate-cluster.yml                       ║
+          ║  2. Upgrade control plane: upgrade-control-plane.yml                 ║
+          ║                                                                       ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+      run_once: true
+

@@ -20,17 +20,17 @@
 #   # Rollback workers only
 #   ansible-playbook -i inventory/hosts playbooks/rollback.yml \
 #     --limit workers \
-#     --extra-vars "rollback_target_version=1.28.5"
+#     --extra-vars "rollback_target_version=1.31.4"
 #
 #   # Rollback specific node
 #   ansible-playbook -i inventory/hosts playbooks/rollback.yml \
 #     --limit worker1.example.com \
-#     --extra-vars "rollback_target_version=1.28.5"
+#     --extra-vars "rollback_target_version=1.31.4"
 #
 #   # Rollback control plane (DANGEROUS)
 #   ansible-playbook -i inventory/hosts playbooks/rollback.yml \
 #     --limit control_plane \
-#     --extra-vars "rollback_target_version=1.28.5" \
+#     --extra-vars "rollback_target_version=1.31.4" \
 #     --extra-vars "rollback_restore_etcd=true"
 # =============================================================================
 
@@ -82,7 +82,7 @@
           ROLLBACK VERSION NOT SPECIFIED
           
           You must specify the target version for rollback:
-            --extra-vars "rollback_target_version=1.28.5"
+            --extra-vars "rollback_target_version=1.31.4"
         success_msg: "Rollback target version: {{ rollback_target_version }}"
       run_once: true
 

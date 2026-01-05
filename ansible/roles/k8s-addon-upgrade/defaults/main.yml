@@ -5,23 +5,23 @@
 
 # CNI Configuration
 cni_plugin: "calico"
-cni_target_version: "3.27.0"
+cni_target_version: "3.29.1"
 
 # CoreDNS (typically managed by kubeadm)
 coredns_force_restart: false
 
 # Metrics Server
-metrics_server_version: "0.7.0"
+metrics_server_version: "0.7.2"
 
 # Ingress Controller
 ingress_controller: "nginx"
-ingress_controller_version: "1.9.5"
+ingress_controller_version: "1.12.0"
 
 # CSI Drivers
 csi_drivers:
   - name: "local-path-provisioner"
     enabled: true
-    version: "0.0.26"
+    version: "0.0.30"
 csi_test_pvc: false
 
 # Addon upgrade order (strict ordering)

@@ -122,14 +122,14 @@ subjects:
 
 ```bash
 # Add Kubernetes repository with GPG key
-curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | \
+curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.32/deb/Release.key | \
   sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
 
 # Verify GPG key fingerprint
 gpg --show-keys /etc/apt/keyrings/kubernetes-apt-keyring.gpg
 
 # Configure apt to use signed packages
-echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /' | \
+echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.32/deb/ /' | \
   sudo tee /etc/apt/sources.list.d/kubernetes.list
 ```
 
@@ -146,8 +146,8 @@ security_verify_packages: true
 
 ```bash
 # Check package signature
-apt-get download kubeadm=1.29.1-1.1
-dpkg-sig --verify kubeadm_1.29.1-1.1_amd64.deb
+apt-get download kubeadm=1.32.0-1.1
+dpkg-sig --verify kubeadm_1.32.0-1.1_amd64.deb
 ```
 
 ### 3. Version Pinning
@@ -182,7 +182,7 @@ kubernetes_image_repository: "registry.k8s.io"
 
 ```bash
 # Pull images before upgrade
-kubeadm config images pull --kubernetes-version=1.29.1
+kubeadm config images pull --kubernetes-version=1.32.0
 
 # List pulled images
 crictl images | grep registry.k8s.io
@@ -201,7 +201,7 @@ security_verify_images: true
 
 ```bash
 # Kubernetes images are signed with cosign
-cosign verify registry.k8s.io/kube-apiserver:v1.29.1
+cosign verify registry.k8s.io/kube-apiserver:v1.32.0
 ```
 
 ## Network Security
@@ -244,11 +244,11 @@ For air-gapped environments:
 
 ```bash
 # 1. Download packages on internet-connected system
-apt-get download kubeadm=1.29.1-1.1 kubelet=1.29.1-1.1 kubectl=1.29.1-1.1
+apt-get download kubeadm=1.32.0-1.1 kubelet=1.32.0-1.1 kubectl=1.32.0-1.1
 
 # 2. Download container images
 kubeadm config images pull
-docker save registry.k8s.io/kube-apiserver:v1.29.1 > kube-apiserver.tar
+docker save registry.k8s.io/kube-apiserver:v1.32.0 > kube-apiserver.tar
 
 # 3. Transfer to air-gapped environment
 # Use secure media (encrypted USB, secure file transfer)
@@ -274,9 +274,9 @@ audit_log_retention: 90  # days
 **Log format:**
 
 ```
-2024-01-15T10:30:00Z | PLAYBOOK_START | type=control-plane | target=1.29.1 | user=admin
+2024-01-15T10:30:00Z | PLAYBOOK_START | type=control-plane | target=1.32.0 | user=admin
 2024-01-15T10:31:00Z | PREFLIGHT_PASSED | checks=15 | node=cp1.example.com
-2024-01-15T10:45:00Z | CP_UPGRADE_SUCCESS | node=cp1.example.com | version=v1.29.1
+2024-01-15T10:45:00Z | CP_UPGRADE_SUCCESS | node=cp1.example.com | version=v1.32.0
 ```
 
 ### 2. Kubernetes Audit Logs

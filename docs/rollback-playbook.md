@@ -86,7 +86,7 @@ kubectl get pods -A > /tmp/pre-rollback-pods.txt
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "worker1.example.com" \
-  --extra-vars "rollback_target_version=1.28.5"
+  --extra-vars "rollback_target_version=1.31.4"
 ```
 
 **Manual procedure:**
@@ -111,9 +111,9 @@ sudo systemctl stop kubelet
 # 5. Unhold and downgrade packages
 sudo apt-mark unhold kubeadm kubelet kubectl
 sudo apt-get install -y --allow-downgrades \
-  kubeadm=1.28.5-1.1 \
-  kubelet=1.28.5-1.1 \
-  kubectl=1.28.5-1.1
+  kubeadm=1.31.4-1.1 \
+  kubelet=1.31.4-1.1 \
+  kubectl=1.31.4-1.1
 
 # 6. Run kubeadm upgrade node
 sudo kubeadm upgrade node
@@ -144,7 +144,7 @@ kubectl get node worker1.example.com
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "workers" \
-  --extra-vars "rollback_target_version=1.28.5"
+  --extra-vars "rollback_target_version=1.31.4"
 ```
 
 ---
@@ -163,7 +163,7 @@ kubectl get nodes -l node-role.kubernetes.io/control-plane
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "cp1.example.com" \
-  --extra-vars "rollback_target_version=1.28.5"
+  --extra-vars "rollback_target_version=1.31.4"
 ```
 
 **Manual procedure:**
@@ -178,9 +178,9 @@ sudo systemctl stop kubelet
 # 3. Downgrade packages
 sudo apt-mark unhold kubeadm kubelet kubectl
 sudo apt-get install -y --allow-downgrades \
-  kubeadm=1.28.5-1.1 \
-  kubelet=1.28.5-1.1 \
-  kubectl=1.28.5-1.1
+  kubeadm=1.31.4-1.1 \
+  kubelet=1.31.4-1.1 \
+  kubectl=1.31.4-1.1
 
 # 4. Restart kubelet
 sudo systemctl daemon-reload
@@ -210,7 +210,7 @@ kubectl get node cp1.example.com
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "control_plane" \
-  --extra-vars "rollback_target_version=1.28.5" \
+  --extra-vars "rollback_target_version=1.31.4" \
   --extra-vars "rollback_restore_etcd=true"
 ```
 
@@ -246,9 +246,9 @@ sudo chown -R etcd:etcd /var/lib/etcd
 # 7. Downgrade packages
 sudo apt-mark unhold kubeadm kubelet kubectl
 sudo apt-get install -y --allow-downgrades \
-  kubeadm=1.28.5-1.1 \
-  kubelet=1.28.5-1.1 \
-  kubectl=1.28.5-1.1
+  kubeadm=1.31.4-1.1 \
+  kubelet=1.31.4-1.1 \
+  kubectl=1.31.4-1.1
 
 # 8. Restart kubelet
 sudo systemctl daemon-reload
@@ -275,13 +275,13 @@ kubectl get nodes
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "workers" \
-  --extra-vars "rollback_target_version=1.28.5"
+  --extra-vars "rollback_target_version=1.31.4"
 
 # Step 2: Rollback control plane
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "control_plane" \
-  --extra-vars "rollback_target_version=1.28.5" \
+  --extra-vars "rollback_target_version=1.31.4" \
   --extra-vars "rollback_restore_etcd=true"
 
 # Step 3: Validate

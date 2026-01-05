@@ -373,8 +373,8 @@ rules:
 tail -f /var/log/k8s-upgrade/upgrade.log
 
 # Example log entries:
-# 2024-01-15T10:30:00Z | PLAYBOOK_START | type=control-plane | target=1.29.1
-# 2024-01-15T10:45:00Z | CP_UPGRADE_SUCCESS | node=cp1 | version=v1.29.1
+# 2024-01-15T10:30:00Z | PLAYBOOK_START | type=control-plane | target=1.32.0
+# 2024-01-15T10:45:00Z | CP_UPGRADE_SUCCESS | node=cp1 | version=v1.32.0
 ```
 
 ### 3. Package Verification

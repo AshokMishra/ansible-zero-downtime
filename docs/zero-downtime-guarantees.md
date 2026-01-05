@@ -138,9 +138,9 @@ With 3+ control plane nodes, upgrading maintains quorum:
 ```
 etcd Quorum with 3 nodes: Need 2 to function
 
-Before:  CP1(v1.28) + CP2(v1.28) + CP3(v1.28) = 3/3 healthy
-During:  CP1(upgrading) + CP2(v1.28) + CP3(v1.28) = 2/3 healthy ✓
-After:   CP1(v1.29) + CP2(v1.28) + CP3(v1.28) = 3/3 healthy
+Before:  CP1(v1.31) + CP2(v1.31) + CP3(v1.31) = 3/3 healthy
+During:  CP1(upgrading) + CP2(v1.31) + CP3(v1.31) = 2/3 healthy ✓
+After:   CP1(v1.32) + CP2(v1.31) + CP3(v1.31) = 3/3 healthy
 
 API Server: Load balancer routes to healthy nodes
 ```

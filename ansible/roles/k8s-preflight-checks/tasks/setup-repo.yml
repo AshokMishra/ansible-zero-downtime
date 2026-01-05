@@ -1,0 +1,64 @@
+---
+# =============================================================================
+# Kubernetes Repository Setup
+# =============================================================================
+# Sets up the Kubernetes apt repository for the target version.
+# This is required before upgrading to a new minor version.
+# =============================================================================
+
+- name: Extract target minor version
+  ansible.builtin.set_fact:
+    k8s_minor_version: "{{ kubernetes_target_version.split('.')[0] }}.{{ kubernetes_target_version.split('.')[1] }}"
+
+- name: Display repository setup info
+  ansible.builtin.debug:
+    msg: |
+      Setting up Kubernetes repository for version {{ k8s_minor_version }}
+      Repository URL: https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor_version }}/deb/
+
+- name: Ensure apt-transport-https is installed
+  ansible.builtin.apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gpg
+    state: present
+    update_cache: true
+
+- name: Create keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+
+- name: Download Kubernetes GPG key
+  ansible.builtin.shell: |
+    curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor_version }}/deb/Release.key | \
+    gpg --dearmor -o /etc/apt/keyrings/kubernetes-v{{ k8s_minor_version }}-apt-keyring.gpg --yes
+  args:
+    creates: /etc/apt/keyrings/kubernetes-v{{ k8s_minor_version }}-apt-keyring.gpg
+
+- name: Add Kubernetes apt repository
+  ansible.builtin.copy:
+    content: |
+      deb [signed-by=/etc/apt/keyrings/kubernetes-v{{ k8s_minor_version }}-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor_version }}/deb/ /
+    dest: /etc/apt/sources.list.d/kubernetes-v{{ k8s_minor_version }}.list
+    mode: '0644'
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+
+- name: Verify target version is available
+  ansible.builtin.shell: |
+    apt-cache madison kubeadm | grep "{{ kubernetes_target_version }}"
+  register: version_check
+  changed_when: false
+
+- name: Display available versions
+  ansible.builtin.debug:
+    msg: |
+      Available kubeadm versions:
+      {{ version_check.stdout }}
+

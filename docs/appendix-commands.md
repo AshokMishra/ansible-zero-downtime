@@ -140,7 +140,7 @@ openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -text | grep -A 2 Vali
 # Upgrade kubeadm
 apt-mark unhold kubeadm
 apt-get update
-apt-get install -y kubeadm=1.29.1-1.1
+apt-get install -y kubeadm=1.32.0-1.1
 apt-mark hold kubeadm
 
 # Verify kubeadm version
@@ -150,11 +150,11 @@ kubeadm version
 kubeadm upgrade plan
 
 # Apply upgrade
-kubeadm upgrade apply v1.29.1 --yes
+kubeadm upgrade apply v1.32.0 --yes
 
 # Upgrade kubelet and kubectl
 apt-mark unhold kubelet kubectl
-apt-get install -y kubelet=1.29.1-1.1 kubectl=1.29.1-1.1
+apt-get install -y kubelet=1.32.0-1.1 kubectl=1.32.0-1.1
 apt-mark hold kubelet kubectl
 
 # Restart kubelet
@@ -167,7 +167,7 @@ systemctl restart kubelet
 ```bash
 # Upgrade kubeadm
 apt-mark unhold kubeadm
-apt-get install -y kubeadm=1.29.1-1.1
+apt-get install -y kubeadm=1.32.0-1.1
 apt-mark hold kubeadm
 
 # Upgrade node configuration
@@ -175,7 +175,7 @@ kubeadm upgrade node
 
 # Upgrade kubelet and kubectl
 apt-mark unhold kubelet kubectl
-apt-get install -y kubelet=1.29.1-1.1 kubectl=1.29.1-1.1
+apt-get install -y kubelet=1.32.0-1.1 kubectl=1.32.0-1.1
 apt-mark hold kubelet kubectl
 
 # Restart kubelet
@@ -204,7 +204,7 @@ ssh <node-name>
 # Upgrade packages
 apt-mark unhold kubeadm kubelet kubectl
 apt-get update
-apt-get install -y kubeadm=1.29.1-1.1 kubelet=1.29.1-1.1 kubectl=1.29.1-1.1
+apt-get install -y kubeadm=1.32.0-1.1 kubelet=1.32.0-1.1 kubectl=1.32.0-1.1
 apt-mark hold kubeadm kubelet kubectl
 
 # Upgrade node configuration
@@ -312,9 +312,9 @@ kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
 ssh <node-name>
 apt-mark unhold kubeadm kubelet kubectl
 apt-get install -y --allow-downgrades \
-  kubeadm=1.28.5-1.1 \
-  kubelet=1.28.5-1.1 \
-  kubectl=1.28.5-1.1
+  kubeadm=1.31.4-1.1 \
+  kubelet=1.31.4-1.1 \
+  kubectl=1.31.4-1.1
 apt-mark hold kubeadm kubelet kubectl
 
 # Restart
@@ -369,7 +369,7 @@ ansible-playbook -i ansible/inventory/hosts ansible/playbooks/upgrade-addons.yml
 
 # Rollback
 ansible-playbook -i ansible/inventory/hosts ansible/playbooks/rollback.yml \
-  --extra-vars "rollback_target_version=1.28.5"
+  --extra-vars "rollback_target_version=1.31.4"
 ```
 
 ### Common Options

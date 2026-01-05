@@ -10,12 +10,18 @@
 # VERSION CONFIGURATION
 # -----------------------------------------------------------------------------
 # CRITICAL: Set the target Kubernetes version
-# Format: Major.Minor.Patch (e.g., 1.29.1)
-# Rule: Maximum one minor version upgrade at a time (e.g., 1.28.x -> 1.29.x)
-kubernetes_target_version: "1.29.1"
+# Format: Major.Minor.Patch (e.g., 1.32.0)
+# Rule: Maximum one minor version upgrade at a time (e.g., 1.31.x -> 1.32.x)
+#
+# Latest stable versions (as of January 2026):
+#   - 1.32.0 (latest)
+#   - 1.31.4
+#   - 1.30.8
+#
+kubernetes_target_version: "1.32.0"
 
 # Current version (auto-detected, but can be overridden)
-# kubernetes_current_version: "1.28.5"
+# kubernetes_current_version: "1.31.4"
 
 # Package versions (auto-derived from kubernetes_target_version if not set)
 # kubeadm_version: "{{ kubernetes_target_version }}-1.1"
@@ -127,24 +133,25 @@ pdb_min_available_threshold: 0
 # CNI plugin type (calico, cilium, flannel, weave)
 cni_plugin: "calico"
 
-# CNI target version
-cni_target_version: "3.27.0"
+# CNI target version (latest compatible with K8s 1.32)
+# Calico: 3.29.x | Cilium: 1.16.x | Flannel: 0.26.x
+cni_target_version: "3.29.1"
 
 # CoreDNS target version (usually managed by kubeadm, but can override)
-# coredns_target_version: ""
+# coredns_target_version: "1.11.3"
 
 # Metrics Server version
-metrics_server_version: "0.7.0"
+metrics_server_version: "0.7.2"
 
 # Ingress controller type (nginx, traefik, haproxy)
 ingress_controller: "nginx"
-ingress_controller_version: "1.9.5"
+ingress_controller_version: "1.12.0"
 
 # CSI driver configurations
 csi_drivers:
   - name: "local-path-provisioner"
     enabled: true
-    version: "0.0.26"
+    version: "0.0.30"
 
 # Addon upgrade order (do not change unless you understand the implications)
 addon_upgrade_order:
@@ -200,8 +207,9 @@ security_verify_images: false
 
 # Allowed package repositories
 security_allowed_repos:
-  - "https://pkgs.k8s.io/core:/stable:/v1.29/deb/"
-  - "https://pkgs.k8s.io/core:/stable:/v1.28/deb/"
+  - "https://pkgs.k8s.io/core:/stable:/v1.32/deb/"
+  - "https://pkgs.k8s.io/core:/stable:/v1.31/deb/"
+  - "https://pkgs.k8s.io/core:/stable:/v1.30/deb/"
 
 # Container registry for Kubernetes images
 kubernetes_image_repository: "registry.k8s.io"

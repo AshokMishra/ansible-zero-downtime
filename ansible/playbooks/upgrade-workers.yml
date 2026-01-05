@@ -15,7 +15,7 @@
 #   ansible-playbook -i inventory/hosts playbooks/upgrade-workers.yml
 #
 # OPTIONS:
-#   --extra-vars "kubernetes_target_version=1.29.1"
+#   --extra-vars "kubernetes_target_version=1.32.0"
 #   --extra-vars "upgrade_require_confirmation=false"
 #   --extra-vars "drain_timeout=600"
 #   --limit "worker1.example.com"  # Upgrade specific node

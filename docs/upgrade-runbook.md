@@ -4,6 +4,12 @@
 
 This runbook provides step-by-step instructions for upgrading a Kubernetes cluster from version X.Y to X.Y+1 with zero downtime.
 
+**Target Version:** Kubernetes 1.32.0 (January 2026)
+
+**Supported Upgrade Paths:**
+- 1.31.x → 1.32.0
+- 1.30.x → 1.31.x → 1.32.0 (two-step upgrade required)
+
 **Estimated Duration:** 2-4 hours (depending on cluster size)
 
 **Required Access:**
@@ -33,12 +39,21 @@ Edit `ansible/inventory/group_vars/all.yml`:
 
 ```yaml
 # Set the target Kubernetes version
-kubernetes_target_version: "1.29.1"
+kubernetes_target_version: "1.32.0"
 
-# Set add-on versions
-cni_target_version: "3.27.0"
-metrics_server_version: "0.7.0"
-ingress_controller_version: "1.9.5"
+# Set add-on versions (latest compatible)
+cni_target_version: "3.29.1"        # Calico
+metrics_server_version: "0.7.2"
+ingress_controller_version: "1.12.0" # NGINX Ingress
+```
+
+### Step 2b: Setup Package Repositories
+
+**Required when upgrading to a new minor version:**
+
+```bash
+# Setup repositories for the target version
+ansible-playbook -i ansible/inventory/hosts ansible/playbooks/setup-repositories.yml
 ```
 
 ### Step 3: Verify Connectivity
@@ -94,7 +109,7 @@ ansible-playbook -i ansible/inventory/hosts \
 ```
 CONTROL PLANE UPGRADE CHECKPOINT
 Node: cp1.example.com
-Target Version: 1.29.1
+Target Version: 1.32.0
 Is First Control Plane: True
 
 Press ENTER to continue or Ctrl+C to abort...
@@ -108,7 +123,7 @@ kubectl get node cp1.example.com
 
 # Should show:
 # NAME              STATUS   ROLES           VERSION
-# cp1.example.com   Ready    control-plane   v1.29.1
+# cp1.example.com   Ready    control-plane   v1.32.0
 
 # Check control plane pods
 kubectl get pods -n kube-system -l tier=control-plane
@@ -130,7 +145,7 @@ ansible-playbook -i ansible/inventory/hosts \
 # Verify all control plane nodes upgraded
 kubectl get nodes -l node-role.kubernetes.io/control-plane
 
-# Expected: All nodes at v1.29.1
+# Expected: All nodes at v1.32.0
 
 # Check etcd cluster health
 kubectl -n kube-system exec etcd-cp1.example.com -- \
@@ -272,7 +287,7 @@ kubectl uncordon <node-name>
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "<affected-node>" \
-  --extra-vars "rollback_target_version=1.28.5"
+  --extra-vars "rollback_target_version=1.31.4"
 ```
 
 ### Full Cluster Rollback
@@ -282,13 +297,13 @@ ansible-playbook -i ansible/inventory/hosts \
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "workers" \
-  --extra-vars "rollback_target_version=1.28.5"
+  --extra-vars "rollback_target_version=1.31.4"
 
 # Then rollback control plane
 ansible-playbook -i ansible/inventory/hosts \
   ansible/playbooks/rollback.yml \
   --limit "control_plane" \
-  --extra-vars "rollback_target_version=1.28.5" \
+  --extra-vars "rollback_target_version=1.31.4" \
   --extra-vars "rollback_restore_etcd=true"
 ```
 

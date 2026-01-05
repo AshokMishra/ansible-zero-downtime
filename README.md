@@ -2,6 +2,8 @@
 
 A production-grade, operator-safe framework for performing zero-downtime Kubernetes cluster upgrades on self-managed (kubeadm-based) clusters.
 
+**Current Target Version: Kubernetes 1.32.0** (January 2026)
+
 ## Overview
 
 This framework provides:
@@ -19,22 +21,28 @@ This framework provides:
 cp ansible/inventory/hosts.example ansible/inventory/hosts
 vim ansible/inventory/hosts
 
-# 2. Set target version
+# 2. Set target version (default: 1.32.0)
 vim ansible/inventory/group_vars/all.yml
 
-# 3. Run preflight checks
+# 3. Setup package repositories (required for new minor versions)
+ansible-playbook -i ansible/inventory/hosts ansible/playbooks/setup-repositories.yml
+
+# 4. Create etcd backup
+./scripts/pre-upgrade-snapshot.sh
+
+# 5. Run preflight checks
 ansible-playbook -i ansible/inventory/hosts ansible/playbooks/validate-cluster.yml
 
-# 4. Upgrade control plane (one node at a time)
+# 6. Upgrade control plane (one node at a time)
 ansible-playbook -i ansible/inventory/hosts ansible/playbooks/upgrade-control-plane.yml
 
-# 5. Upgrade workers (serial execution)
+# 7. Upgrade workers (serial execution)
 ansible-playbook -i ansible/inventory/hosts ansible/playbooks/upgrade-workers.yml
 
-# 6. Upgrade add-ons
+# 8. Upgrade add-ons
 ansible-playbook -i ansible/inventory/hosts ansible/playbooks/upgrade-addons.yml
 
-# 7. Final validation
+# 9. Final validation
 ansible-playbook -i ansible/inventory/hosts ansible/playbooks/validate-cluster.yml
 ```
 
@@ -42,6 +50,7 @@ ansible-playbook -i ansible/inventory/hosts ansible/playbooks/validate-cluster.y
 
 ```
 ├── ansible/
+│   ├── ansible.cfg                   # Ansible configuration
 │   ├── roles/
 │   │   ├── k8s-preflight-checks/    # Pre-upgrade validation
 │   │   ├── k8s-control-plane-upgrade/# Control plane upgrade
@@ -50,6 +59,7 @@ ansible-playbook -i ansible/inventory/hosts ansible/playbooks/validate-cluster.y
 │   │   ├── k8s-validation/           # Cluster health validation
 │   │   └── k8s-rollback/             # Rollback procedures
 │   ├── playbooks/
+│   │   ├── setup-repositories.yml    # Package repo setup
 │   │   ├── upgrade-control-plane.yml
 │   │   ├── upgrade-workers.yml
 │   │   ├── upgrade-addons.yml
@@ -58,6 +68,7 @@ ansible-playbook -i ansible/inventory/hosts ansible/playbooks/validate-cluster.y
 │   └── inventory/
 │       ├── hosts.example
 │       └── group_vars/
+│           └── all.yml              # Version configuration
 ├── scripts/
 │   ├── safe-drain.sh               # Node drain safety wrapper
 │   ├── pre-upgrade-snapshot.sh     # Pre-upgrade snapshot hook

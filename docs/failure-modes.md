@@ -143,8 +143,8 @@ apt-cache policy kubeadm
 2. Use local package mirror
 3. Pre-download packages:
    ```bash
-   apt-get download kubeadm=1.29.1-1.1
-   dpkg -i kubeadm_1.29.1-1.1_amd64.deb
+   apt-get download kubeadm=1.32.0-1.1
+   dpkg -i kubeadm_1.32.0-1.1_amd64.deb
    ```
 
 **Prevention:**
@@ -180,7 +180,7 @@ dpkg --get-selections | grep -E "kubeadm|kubelet|kubectl"
    ```
 3. Force specific version:
    ```bash
-   apt-get install kubeadm=1.29.1-1.1 --allow-downgrades
+   apt-get install kubeadm=1.32.0-1.1 --allow-downgrades
    ```
 
 **Prevention:**
@@ -243,7 +243,7 @@ kubectl get pods -n kube-system -l tier=control-plane
 1. Check kubeadm logs for specific error
 2. Retry the upgrade:
    ```bash
-   kubeadm upgrade apply v1.29.1 --force
+   kubeadm upgrade apply v1.32.0 --force
    ```
 3. If still failing, investigate component logs
 4. Last resort: restore from etcd snapshot
@@ -475,7 +475,7 @@ journalctl -k | grep -i "out of memory"
 **Detection:**
 ```bash
 kubectl describe pod <pod> | grep -A 10 Events
-crictl pull registry.k8s.io/kube-apiserver:v1.29.1
+crictl pull registry.k8s.io/kube-apiserver:v1.32.0
 ```
 
 **Mitigation:**
@@ -483,7 +483,7 @@ crictl pull registry.k8s.io/kube-apiserver:v1.29.1
 2. Use local registry mirror
 3. Pre-pull images on all nodes:
    ```bash
-   kubeadm config images pull --kubernetes-version=1.29.1
+   kubeadm config images pull --kubernetes-version=1.32.0
    ```
 
 **Prevention:**
