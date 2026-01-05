@@ -1,0 +1,42 @@
+---
+# =============================================================================
+# k8s-preflight-checks - Default Variables
+# =============================================================================
+# These defaults can be overridden in inventory/group_vars/all.yml
+# =============================================================================
+
+# Minimum required control plane nodes
+health_min_control_plane_nodes: 2
+
+# Minimum required etcd members
+health_min_etcd_members: 2
+
+# Required system namespaces
+health_required_namespaces:
+  - kube-system
+  - kube-public
+  - kube-node-lease
+
+# Critical deployments to validate
+health_critical_deployments:
+  - namespace: kube-system
+    name: coredns
+    min_available: 1
+
+# PDB validation settings
+pdb_strict_mode: true
+pdb_exclude_namespaces:
+  - kube-system
+  - kube-public
+skip_pdb_validation: false
+
+# Backup settings
+rollback_snapshot_dir: "/var/lib/etcd-backup"
+
+# Audit settings
+audit_enabled: true
+audit_log_dir: "/var/log/k8s-upgrade"
+
+# Allow version downgrade (DANGEROUS)
+allow_downgrade: false
+

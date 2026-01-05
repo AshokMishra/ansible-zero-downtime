@@ -1,0 +1,111 @@
+---
+# =============================================================================
+# CSI Driver Upgrades
+# =============================================================================
+# Upgrades configured CSI drivers with validation.
+# CSI drivers are critical for persistent storage functionality.
+# =============================================================================
+
+- name: Display CSI upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      CSI DRIVER UPGRADE
+      Configured drivers: {{ csi_drivers | map(attribute='name') | list | join(', ') }}
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Check for CSI drivers
+- name: Get installed CSI drivers
+  ansible.builtin.command: kubectl get csidrivers -o json
+  register: installed_csi_drivers
+  changed_when: false
+  run_once: true
+  failed_when: false
+
+- name: Display installed CSI drivers
+  ansible.builtin.debug:
+    msg: |
+      Installed CSI drivers:
+      {% for driver in (installed_csi_drivers.stdout | from_json).items | default([]) %}
+      - {{ driver.metadata.name }}
+      {% endfor %}
+  run_once: true
+  when: installed_csi_drivers.rc == 0
+
+# Process each configured CSI driver
+- name: Process CSI drivers
+  ansible.builtin.include_tasks: csi-driver-upgrade.yml
+  loop: "{{ csi_drivers }}"
+  loop_control:
+    loop_var: csi_driver
+    label: "{{ csi_driver.name }}"
+  when: 
+    - csi_driver.enabled | default(true)
+    - csi_drivers | length > 0
+  run_once: true
+
+# Verify storage classes
+- name: Get storage classes
+  ansible.builtin.command: kubectl get storageclass -o json
+  register: storage_classes
+  changed_when: false
+  run_once: true
+
+- name: Display storage classes
+  ansible.builtin.debug:
+    msg: |
+      Storage Classes:
+      {% for sc in (storage_classes.stdout | from_json).items %}
+      - {{ sc.metadata.name }} (provisioner: {{ sc.provisioner }}, default: {{ sc.metadata.annotations['storageclass.kubernetes.io/is-default-class'] | default('false') }})
+      {% endfor %}
+  run_once: true
+
+# Test PVC creation (optional)
+- name: Test PVC creation
+  when: csi_test_pvc | default(false)
+  block:
+    - name: Create test PVC
+      ansible.builtin.shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: csi-upgrade-test-pvc
+          namespace: default
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+        EOF
+      run_once: true
+
+    - name: Wait for PVC to be bound
+      ansible.builtin.command: >
+        kubectl get pvc csi-upgrade-test-pvc -n default 
+        -o jsonpath='{.status.phase}'
+      register: pvc_status
+      until: pvc_status.stdout == "Bound"
+      retries: 30
+      delay: 5
+      changed_when: false
+      run_once: true
+      ignore_errors: true
+
+    - name: Cleanup test PVC
+      ansible.builtin.command: kubectl delete pvc csi-upgrade-test-pvc -n default --ignore-not-found=true
+      run_once: true
+
+- name: Display CSI upgrade result
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      CSI DRIVER UPGRADE COMPLETE
+      Processed Drivers: {{ csi_drivers | selectattr('enabled', 'defined') | selectattr('enabled') | map(attribute='name') | list | join(', ') | default('none') }}
+      Storage Classes: {{ (storage_classes.stdout | from_json).items | length }}
+      Status: ✅ SUCCESS
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+

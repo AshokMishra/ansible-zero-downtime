@@ -1,0 +1,68 @@
+---
+# =============================================================================
+# Cluster Validation Playbook
+# =============================================================================
+# Comprehensive health check for Kubernetes cluster.
+# Can be run before upgrades, after upgrades, or independently.
+#
+# CHECKS PERFORMED:
+# - API server health
+# - Node readiness
+# - etcd cluster health
+# - Control plane components
+# - CoreDNS functionality
+# - CNI health
+# - PDB status
+# - Workload health
+#
+# USAGE:
+#   ansible-playbook -i inventory/hosts playbooks/validate-cluster.yml
+#
+# OPTIONS:
+#   --extra-vars "validation_fail_on_error=false"  # Continue on failures
+# =============================================================================
+
+- name: Kubernetes Cluster Validation
+  hosts: control_plane[0]
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Display validation banner
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║              KUBERNETES CLUSTER VALIDATION                           ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  This playbook performs comprehensive cluster health checks.         ║
+          ║                                                                       ║
+          ║  Checks include:                                                     ║
+          ║    • API Server health                                               ║
+          ║    • Node readiness                                                  ║
+          ║    • etcd cluster health                                             ║
+          ║    • Control plane components                                        ║
+          ║    • CoreDNS / DNS resolution                                        ║
+          ║    • CNI networking                                                  ║
+          ║    • PodDisruptionBudgets                                            ║
+          ║    • Workload status                                                 ║
+          ║    • Metrics availability                                            ║
+          ║    • Ingress controllers                                             ║
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+
+  roles:
+    - role: k8s-validation
+      vars:
+        validation_fail_on_error: "{{ validation_fail_on_error | default(true) }}"
+
+  post_tasks:
+    - name: Display final status
+      ansible.builtin.debug:
+        msg: |
+          ══════════════════════════════════════════════════════════════════════════
+          Cluster validation completed.
+          Review the output above for detailed status of each component.
+          ══════════════════════════════════════════════════════════════════════════
+

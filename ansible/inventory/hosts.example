@@ -1,0 +1,39 @@
+# Kubernetes Cluster Inventory
+# ============================
+# Configure this file with your actual cluster nodes.
+# Copy to 'hosts' and update with real hostnames/IPs.
+
+[control_plane]
+# Control plane nodes - minimum 3 for HA
+# Order matters: first node is the primary upgrade target
+cp1.example.com ansible_host=10.0.1.10
+cp2.example.com ansible_host=10.0.1.11
+cp3.example.com ansible_host=10.0.1.12
+
+[workers]
+# Worker nodes - upgraded serially
+worker1.example.com ansible_host=10.0.2.10
+worker2.example.com ansible_host=10.0.2.11
+worker3.example.com ansible_host=10.0.2.12
+worker4.example.com ansible_host=10.0.2.13
+worker5.example.com ansible_host=10.0.2.14
+
+[etcd]
+# etcd nodes (typically same as control_plane for stacked etcd)
+cp1.example.com
+cp2.example.com
+cp3.example.com
+
+[k8s_cluster:children]
+control_plane
+workers
+
+[all:vars]
+ansible_user=ubuntu
+ansible_ssh_private_key_file=~/.ssh/k8s-cluster.pem
+ansible_python_interpreter=/usr/bin/python3
+
+# Become settings
+ansible_become=true
+ansible_become_method=sudo
+

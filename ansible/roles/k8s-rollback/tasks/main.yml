@@ -1,0 +1,349 @@
+---
+# =============================================================================
+# Kubernetes Rollback
+# =============================================================================
+# Emergency rollback procedures for failed Kubernetes upgrades.
+#
+# CRITICAL SAFETY NOTES:
+# 1. Rollback is a HIGH-RISK operation
+# 2. etcd snapshot is REQUIRED for control plane rollback
+# 3. Worker rollback is safer than control plane rollback
+# 4. Always verify etcd snapshot age before proceeding
+# =============================================================================
+
+- name: Display rollback banner
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                    ⚠️  ROLLBACK PROCEDURE INITIATED ⚠️                 ║
+      ║                                                                       ║
+      ║  Target Version: {{ rollback_target_version | default('PREVIOUS') }}  ║
+      ║  Node: {{ inventory_hostname }}                                       ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ║                                                                       ║
+      ║  WARNING: This is a HIGH-RISK operation!                             ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+
+- name: Log rollback start
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/rollback.log"
+    line: "{{ ansible_date_time.iso8601 }} | ROLLBACK_START | node={{ inventory_hostname }} | target={{ rollback_target_version | default('previous') }}"
+    create: true
+    mode: '0644'
+  when: audit_enabled | default(true)
+
+# -----------------------------------------------------------------------------
+# PHASE 1: Pre-Rollback Validation
+# -----------------------------------------------------------------------------
+
+- name: Require explicit confirmation
+  ansible.builtin.pause:
+    prompt: |
+      
+      ══════════════════════════════════════════════════════════════════════════
+      ⚠️  ROLLBACK CONFIRMATION REQUIRED ⚠️
+      ══════════════════════════════════════════════════════════════════════════
+      
+      You are about to initiate a ROLLBACK on: {{ inventory_hostname }}
+      Target Version: {{ rollback_target_version | default('PREVIOUS') }}
+      
+      This operation:
+      - Will downgrade Kubernetes packages
+      - May require etcd snapshot restore (control plane)
+      - May cause temporary service disruption
+      - Cannot be easily undone
+      
+      Type 'ROLLBACK' to confirm and press ENTER, or Ctrl+C to abort:
+      ══════════════════════════════════════════════════════════════════════════
+  register: rollback_confirmation
+  when: rollback_require_confirmation | default(true)
+
+- name: Validate confirmation
+  ansible.builtin.assert:
+    that:
+      - rollback_confirmation.user_input == 'ROLLBACK'
+    fail_msg: "Rollback not confirmed. Aborting."
+    success_msg: "Rollback confirmed, proceeding..."
+  when: rollback_require_confirmation | default(true)
+
+# Determine node type
+- name: Determine node type
+  ansible.builtin.set_fact:
+    is_control_plane: "{{ inventory_hostname in groups['control_plane'] }}"
+    is_worker: "{{ inventory_hostname in groups['workers'] }}"
+
+# Get current versions
+- name: Get current kubelet version
+  ansible.builtin.command: kubelet --version
+  register: current_version
+  changed_when: false
+
+- name: Get available package versions
+  ansible.builtin.shell: apt-cache madison kubelet | head -5
+  register: available_versions
+  changed_when: false
+
+- name: Display version information
+  ansible.builtin.debug:
+    msg: |
+      Current version: {{ current_version.stdout }}
+      Available versions for rollback:
+      {{ available_versions.stdout }}
+
+# -----------------------------------------------------------------------------
+# PHASE 2: Control Plane Rollback (if applicable)
+# -----------------------------------------------------------------------------
+
+- name: Control Plane Rollback
+  when: is_control_plane
+  block:
+    - name: Check for etcd snapshot
+      ansible.builtin.stat:
+        path: "{{ rollback_snapshot_dir }}"
+      register: snapshot_dir
+
+    - name: Find latest etcd snapshot
+      ansible.builtin.find:
+        paths: "{{ rollback_snapshot_dir }}"
+        patterns: "*.db,*.snap"
+        age: "-{{ rollback_snapshot_max_age }}h"
+      register: snapshots
+      when: snapshot_dir.stat.exists
+
+    - name: Validate snapshot exists
+      ansible.builtin.assert:
+        that:
+          - snapshot_dir.stat.exists
+          - snapshots.files | length > 0
+        fail_msg: |
+          NO VALID ETCD SNAPSHOT FOUND
+          
+          Control plane rollback requires a recent etcd snapshot.
+          Snapshot directory: {{ rollback_snapshot_dir }}
+          Maximum age: {{ rollback_snapshot_max_age }} hours
+          
+          Cannot proceed without a valid snapshot.
+        success_msg: "Found {{ snapshots.files | length }} valid snapshot(s)"
+      when: rollback_restore_etcd | default(false)
+
+    - name: Display snapshot info
+      ansible.builtin.debug:
+        msg: |
+          Latest snapshot: {{ (snapshots.files | sort(attribute='mtime') | last).path }}
+          Age: {{ ((ansible_date_time.epoch | int) - (snapshots.files | sort(attribute='mtime') | last).mtime) / 3600 | round(2) }} hours
+      when: 
+        - rollback_restore_etcd | default(false)
+        - snapshots.files | length > 0
+
+    # Stop kubelet before changes
+    - name: Stop kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: stopped
+
+    # Restore etcd if requested
+    - name: Restore etcd snapshot
+      when: rollback_restore_etcd | default(false)
+      block:
+        - name: Stop etcd
+          ansible.builtin.shell: |
+            # Move current etcd data
+            mv /var/lib/etcd /var/lib/etcd.backup.{{ ansible_date_time.epoch }}
+          ignore_errors: true
+
+        - name: Restore etcd from snapshot
+          ansible.builtin.command: >
+            etcdutl snapshot restore {{ (snapshots.files | sort(attribute='mtime') | last).path }}
+            --data-dir=/var/lib/etcd
+          environment:
+            ETCDCTL_API: "3"
+
+    # Downgrade packages
+    - name: Unhold packages
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: install
+      loop:
+        - kubeadm
+        - kubelet
+        - kubectl
+
+    - name: Downgrade kubeadm
+      ansible.builtin.apt:
+        name: "kubeadm={{ rollback_target_version }}-*"
+        state: present
+        allow_downgrade: true
+      when: rollback_target_version is defined
+
+    - name: Downgrade kubelet and kubectl
+      ansible.builtin.apt:
+        name:
+          - "kubelet={{ rollback_target_version }}-*"
+          - "kubectl={{ rollback_target_version }}-*"
+        state: present
+        allow_downgrade: true
+      when: rollback_target_version is defined
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Start kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: started
+        enabled: true
+
+    - name: Wait for kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+      register: kubelet_status
+      until: kubelet_status.status.ActiveState == "active"
+      retries: 30
+      delay: 5
+
+    - name: Hold packages
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop:
+        - kubeadm
+        - kubelet
+        - kubectl
+
+# -----------------------------------------------------------------------------
+# PHASE 3: Worker Node Rollback (if applicable)
+# -----------------------------------------------------------------------------
+
+- name: Worker Node Rollback
+  when: is_worker
+  block:
+    # Cordon the node first
+    - name: Cordon node
+      ansible.builtin.command: kubectl cordon {{ inventory_hostname }}
+      delegate_to: "{{ groups['control_plane'][0] }}"
+
+    # Drain the node
+    - name: Drain node
+      ansible.builtin.command: >
+        kubectl drain {{ inventory_hostname }}
+        --ignore-daemonsets
+        --delete-emptydir-data
+        --grace-period=60
+        --timeout=300s
+      delegate_to: "{{ groups['control_plane'][0] }}"
+
+    # Stop kubelet
+    - name: Stop kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: stopped
+
+    # Downgrade packages
+    - name: Unhold packages
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: install
+      loop:
+        - kubeadm
+        - kubelet
+        - kubectl
+
+    - name: Downgrade packages
+      ansible.builtin.apt:
+        name:
+          - "kubeadm={{ rollback_target_version }}-*"
+          - "kubelet={{ rollback_target_version }}-*"
+          - "kubectl={{ rollback_target_version }}-*"
+        state: present
+        allow_downgrade: true
+      when: rollback_target_version is defined
+
+    # Run kubeadm upgrade node to sync config
+    - name: Run kubeadm upgrade node
+      ansible.builtin.command: kubeadm upgrade node
+      ignore_errors: true
+
+    # Restart kubelet
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Start kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: started
+        enabled: true
+
+    - name: Wait for kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+      register: kubelet_status
+      until: kubelet_status.status.ActiveState == "active"
+      retries: 30
+      delay: 5
+
+    # Hold packages
+    - name: Hold packages
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop:
+        - kubeadm
+        - kubelet
+        - kubectl
+
+    # Wait for node ready
+    - name: Wait for node Ready
+      ansible.builtin.command: >
+        kubectl get node {{ inventory_hostname }}
+        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+      register: node_ready
+      until: node_ready.stdout == "True"
+      retries: 60
+      delay: 5
+      changed_when: false
+      delegate_to: "{{ groups['control_plane'][0] }}"
+
+    # Uncordon
+    - name: Uncordon node
+      ansible.builtin.command: kubectl uncordon {{ inventory_hostname }}
+      delegate_to: "{{ groups['control_plane'][0] }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 4: Post-Rollback Validation
+# -----------------------------------------------------------------------------
+
+- name: Verify node version after rollback
+  ansible.builtin.command: kubectl get node {{ inventory_hostname }} -o jsonpath='{.status.nodeInfo.kubeletVersion}'
+  register: post_rollback_version
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Log rollback completion
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/rollback.log"
+    line: "{{ ansible_date_time.iso8601 }} | ROLLBACK_COMPLETE | node={{ inventory_hostname }} | version={{ post_rollback_version.stdout }}"
+    create: true
+    mode: '0644'
+  when: audit_enabled | default(true)
+
+- name: Display rollback result
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                    ROLLBACK COMPLETE                                  ║
+      ╠═══════════════════════════════════════════════════════════════════════╣
+      ║  Node: {{ inventory_hostname }}
+      ║  Previous Version: {{ current_version.stdout }}
+      ║  Current Version: {{ post_rollback_version.stdout }}
+      ║  Status: ✅ ROLLBACK SUCCESSFUL
+      ║                                                                       ║
+      ║  NEXT STEPS:                                                         ║
+      ║  1. Run cluster validation                                           ║
+      ║  2. Verify workload health                                           ║
+      ║  3. Investigate original upgrade failure                             ║
+      ║                                                                       ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+

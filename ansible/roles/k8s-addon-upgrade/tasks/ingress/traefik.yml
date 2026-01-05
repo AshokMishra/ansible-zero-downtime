@@ -1,0 +1,152 @@
+---
+# =============================================================================
+# Traefik Ingress Controller Upgrade
+# =============================================================================
+# Upgrades Traefik Ingress Controller.
+# Traefik is typically deployed via Helm.
+# =============================================================================
+
+- name: Display Traefik upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      TRAEFIK INGRESS CONTROLLER UPGRADE
+      Target Version: {{ ingress_controller_version }}
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Check if Traefik is installed
+- name: Check for Traefik installation
+  ansible.builtin.command: kubectl get deployment -n traefik -l app.kubernetes.io/name=traefik
+  register: traefik_check
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Check alternate namespace (kube-system)
+  ansible.builtin.command: kubectl get deployment -n kube-system -l app.kubernetes.io/name=traefik
+  register: traefik_check_alt
+  changed_when: false
+  failed_when: false
+  run_once: true
+  when: traefik_check.rc != 0
+
+- name: Set Traefik namespace
+  ansible.builtin.set_fact:
+    traefik_namespace: "{{ 'traefik' if traefik_check.rc == 0 else 'kube-system' }}"
+  run_once: true
+
+- name: Skip if Traefik not installed
+  ansible.builtin.debug:
+    msg: "Traefik not found, skipping upgrade"
+  when: traefik_check.rc != 0 and (traefik_check_alt.rc | default(1)) != 0
+  run_once: true
+
+- name: Upgrade Traefik
+  when: traefik_check.rc == 0 or (traefik_check_alt.rc | default(1)) == 0
+  block:
+    # Get current version
+    - name: Get current Traefik version
+      ansible.builtin.shell: |
+        kubectl get deployment -n {{ traefik_namespace }} -l app.kubernetes.io/name=traefik \
+          -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' | \
+          grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+      register: current_traefik_version
+      changed_when: false
+      run_once: true
+
+    - name: Display current version
+      ansible.builtin.debug:
+        msg: "Current Traefik version: {{ current_traefik_version.stdout }}"
+      run_once: true
+
+    # Check for Helm installation
+    - name: Check Helm Traefik release
+      ansible.builtin.command: helm list -n {{ traefik_namespace }} -o json
+      register: helm_releases
+      changed_when: false
+      failed_when: false
+      run_once: true
+
+    - name: Set Helm-based installation flag
+      ansible.builtin.set_fact:
+        traefik_uses_helm: "{{ (helm_releases.stdout | from_json | selectattr('name', 'search', 'traefik') | list | length > 0) if helm_releases.rc == 0 else false }}"
+      run_once: true
+
+    # Helm-based upgrade
+    - name: Upgrade Traefik via Helm
+      when: traefik_uses_helm | default(false)
+      block:
+        - name: Add Traefik Helm repo
+          ansible.builtin.command: helm repo add traefik https://traefik.github.io/charts
+          changed_when: false
+          run_once: true
+
+        - name: Update Helm repos
+          ansible.builtin.command: helm repo update
+          changed_when: false
+          run_once: true
+
+        - name: Upgrade Traefik
+          ansible.builtin.command: >
+            helm upgrade traefik traefik/traefik
+            --namespace {{ traefik_namespace }}
+            --version {{ ingress_controller_version }}
+            --wait
+            --timeout 600s
+          register: traefik_upgrade
+          run_once: true
+
+    # Wait for rollout
+    - name: Wait for Traefik deployment rollout
+      ansible.builtin.shell: |
+        DEPLOYMENT=$(kubectl get deployment -n {{ traefik_namespace }} -l app.kubernetes.io/name=traefik -o jsonpath='{.items[0].metadata.name}')
+        kubectl rollout status deployment/$DEPLOYMENT -n {{ traefik_namespace }} --timeout=300s
+      run_once: true
+
+    # Validation
+    - name: Get Traefik pods
+      ansible.builtin.command: kubectl get pods -n {{ traefik_namespace }} -l app.kubernetes.io/name=traefik -o json
+      register: traefik_pods
+      changed_when: false
+      run_once: true
+
+    - name: Validate Traefik pods are running
+      ansible.builtin.assert:
+        that:
+          - (traefik_pods.stdout | from_json).items | length > 0
+          - (traefik_pods.stdout | from_json).items | selectattr('status.phase', 'eq', 'Running') | list | length == (traefik_pods.stdout | from_json).items | length
+        fail_msg: "Not all Traefik pods are running"
+        success_msg: "All Traefik pods are running"
+      run_once: true
+
+    # Health check
+    - name: Test Traefik health endpoint
+      ansible.builtin.shell: |
+        POD=$(kubectl get pods -n {{ traefik_namespace }} -l app.kubernetes.io/name=traefik -o jsonpath='{.items[0].metadata.name}')
+        kubectl exec -n {{ traefik_namespace }} $POD -- wget -qO- http://localhost:8080/ping 2>/dev/null || echo "health check skipped"
+      register: traefik_health
+      changed_when: false
+      run_once: true
+      ignore_errors: true
+
+    - name: Get new Traefik version
+      ansible.builtin.shell: |
+        kubectl get deployment -n {{ traefik_namespace }} -l app.kubernetes.io/name=traefik \
+          -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' | \
+          grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+      register: new_traefik_version
+      changed_when: false
+      run_once: true
+
+    - name: Display Traefik upgrade result
+      ansible.builtin.debug:
+        msg: |
+          ══════════════════════════════════════════════════════════════════════════
+          TRAEFIK INGRESS CONTROLLER UPGRADE COMPLETE
+          Previous Version: {{ current_traefik_version.stdout }}
+          New Version: {{ new_traefik_version.stdout }}
+          Status: ✅ SUCCESS
+          ══════════════════════════════════════════════════════════════════════════
+      run_once: true
+

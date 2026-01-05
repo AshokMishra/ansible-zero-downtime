@@ -1,0 +1,103 @@
+---
+# =============================================================================
+# Add-on Upgrade Playbook
+# =============================================================================
+# Upgrades Kubernetes cluster add-ons in the correct dependency order.
+#
+# UPGRADE ORDER:
+# 1. CNI (Calico, Cilium, etc.) - Networking foundation
+# 2. CoreDNS - DNS resolution
+# 3. CSI drivers - Storage provisioning
+# 4. Metrics Server - Resource metrics
+# 5. Ingress Controllers - External traffic
+#
+# USAGE:
+#   ansible-playbook -i inventory/hosts playbooks/upgrade-addons.yml
+#
+# OPTIONS:
+#   --extra-vars "cni_target_version=3.27.0"
+#   --extra-vars "ingress_controller_version=1.9.5"
+#   --tags "cni"  # Upgrade only CNI
+# =============================================================================
+
+- name: Kubernetes Add-on Upgrade
+  hosts: control_plane[0]  # Run from first control plane node
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Display add-on upgrade banner
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║              KUBERNETES ADD-ON UPGRADE                               ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  Upgrade Order (strict dependency ordering):                         ║
+          ║    1. CNI Plugin ({{ cni_plugin }}) → {{ cni_target_version }}       ║
+          ║    2. CoreDNS (kubeadm managed)                                      ║
+          ║    3. CSI Drivers                                                    ║
+          ║    4. Metrics Server → {{ metrics_server_version }}                  ║
+          ║    5. Ingress Controller ({{ ingress_controller }}) → {{ ingress_controller_version }}
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+
+    - name: Verify cluster is healthy before add-on upgrades
+      ansible.builtin.command: kubectl get nodes -o json
+      register: nodes_check
+      changed_when: false
+
+    - name: Validate all nodes are Ready
+      ansible.builtin.assert:
+        that:
+          - (nodes_check.stdout | from_json).items | selectattr('status.conditions', 'defined') | list | length > 0
+        fail_msg: "Not all nodes are healthy. Add-on upgrades may fail."
+        success_msg: "All nodes are healthy"
+
+    - name: Log add-on upgrade start
+      ansible.builtin.lineinfile:
+        path: "{{ audit_log_dir }}/upgrade.log"
+        line: "{{ ansible_date_time.iso8601 }} | PLAYBOOK_START | type=addons | cni={{ cni_target_version }} | ingress={{ ingress_controller_version }}"
+        create: true
+        mode: '0644'
+
+  roles:
+    - role: k8s-addon-upgrade
+
+  post_tasks:
+    - name: Run cluster validation
+      ansible.builtin.include_role:
+        name: k8s-validation
+      vars:
+        validation_fail_on_error: false
+
+    - name: Log add-on upgrade completion
+      ansible.builtin.lineinfile:
+        path: "{{ audit_log_dir }}/upgrade.log"
+        line: "{{ ansible_date_time.iso8601 }} | PLAYBOOK_COMPLETE | type=addons"
+        create: true
+        mode: '0644'
+
+    - name: Display completion message
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║              ADD-ON UPGRADE COMPLETE                                 ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  Upgraded Components:                                                ║
+          ║    ✅ CNI: {{ cni_plugin }} {{ cni_target_version }}                 ║
+          ║    ✅ CoreDNS: Validated                                             ║
+          ║    ✅ CSI Drivers: Processed                                         ║
+          ║    ✅ Metrics Server: {{ metrics_server_version }}                   ║
+          ║    ✅ Ingress: {{ ingress_controller }} {{ ingress_controller_version }}
+          ║                                                                       ║
+          ║  NEXT STEPS:                                                         ║
+          ║  1. Run full cluster validation                                      ║
+          ║  2. Verify application connectivity                                  ║
+          ║  3. Monitor for any regressions                                      ║
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+

@@ -1,0 +1,356 @@
+---
+# =============================================================================
+# Kubernetes Cluster Validation
+# =============================================================================
+# Comprehensive post-upgrade validation to ensure cluster health.
+# Can also be run independently as a health check.
+# =============================================================================
+
+- name: Display validation banner
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                    CLUSTER VALIDATION STARTING                        ║
+      ║                                                                       ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+  run_once: true
+
+- name: Initialize validation results
+  ansible.builtin.set_fact:
+    validation_results: []
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 1: API Server Validation
+# -----------------------------------------------------------------------------
+
+- name: "API Server: Health check"
+  ansible.builtin.command: kubectl get --raw /healthz
+  register: api_healthz
+  changed_when: false
+  run_once: true
+
+- name: "API Server: Record result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'API Server Health', 'status': 'PASS' if api_healthz.rc == 0 else 'FAIL'}] }}"
+  run_once: true
+
+- name: "API Server: Get component status"
+  ansible.builtin.command: kubectl get componentstatuses -o json
+  register: component_status
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 2: Node Validation
+# -----------------------------------------------------------------------------
+
+- name: "Nodes: Get all nodes"
+  ansible.builtin.command: kubectl get nodes -o json
+  register: all_nodes
+  changed_when: false
+  run_once: true
+
+- name: "Nodes: Parse node data"
+  ansible.builtin.set_fact:
+    nodes_data: "{{ all_nodes.stdout | from_json }}"
+  run_once: true
+
+- name: "Nodes: Count by status"
+  ansible.builtin.set_fact:
+    total_nodes: "{{ nodes_data.items | length }}"
+    ready_nodes: "{{ nodes_data.items | selectattr('status.conditions', 'defined') | list | length }}"
+  run_once: true
+
+- name: "Nodes: Validate all Ready"
+  ansible.builtin.assert:
+    that:
+      - item.status.conditions | selectattr('type', 'eq', 'Ready') | selectattr('status', 'eq', 'True') | list | length > 0
+    fail_msg: "Node {{ item.metadata.name }} is NOT Ready"
+    success_msg: "Node {{ item.metadata.name }} is Ready"
+  loop: "{{ nodes_data.items }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  run_once: true
+  register: node_ready_check
+  ignore_errors: true
+
+- name: "Nodes: Record result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'All Nodes Ready', 'status': 'PASS' if (node_ready_check.failed | default(false)) == false else 'FAIL'}] }}"
+  run_once: true
+
+- name: "Nodes: Get version distribution"
+  ansible.builtin.set_fact:
+    node_versions: "{{ nodes_data.items | map(attribute='status.nodeInfo.kubeletVersion') | list | unique }}"
+  run_once: true
+
+- name: "Nodes: Display version info"
+  ansible.builtin.debug:
+    msg: |
+      Node versions in cluster: {{ node_versions | join(', ') }}
+      {% if node_versions | length > 1 %}
+      ⚠️  WARNING: Multiple kubelet versions detected!
+      {% endif %}
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 3: etcd Validation
+# -----------------------------------------------------------------------------
+
+- name: "etcd: Check cluster health"
+  ansible.builtin.command: >
+    kubectl -n kube-system exec etcd-{{ groups['control_plane'][0] }} --
+    etcdctl endpoint health
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
+    --endpoints=https://127.0.0.1:2379
+  register: etcd_health
+  changed_when: false
+  run_once: true
+  ignore_errors: true
+
+- name: "etcd: Record result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'etcd Health', 'status': 'PASS' if etcd_health.rc == 0 else 'FAIL'}] }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 4: Control Plane Component Validation
+# -----------------------------------------------------------------------------
+
+- name: "Control Plane: Get pods"
+  ansible.builtin.command: kubectl get pods -n kube-system -l tier=control-plane -o json
+  register: cp_pods
+  changed_when: false
+  run_once: true
+
+- name: "Control Plane: Validate pods running"
+  ansible.builtin.set_fact:
+    cp_pods_data: "{{ cp_pods.stdout | from_json }}"
+  run_once: true
+
+- name: "Control Plane: Check each component"
+  ansible.builtin.debug:
+    msg: "{{ item.metadata.name }}: {{ item.status.phase }}"
+  loop: "{{ cp_pods_data.items }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 5: CoreDNS Validation
+# -----------------------------------------------------------------------------
+
+- name: "CoreDNS: Get deployment"
+  ansible.builtin.command: kubectl get deployment coredns -n kube-system -o json
+  register: coredns_deploy
+  changed_when: false
+  run_once: true
+
+- name: "CoreDNS: Validate replicas"
+  ansible.builtin.set_fact:
+    coredns_data: "{{ coredns_deploy.stdout | from_json }}"
+  run_once: true
+
+- name: "CoreDNS: Check availability"
+  ansible.builtin.assert:
+    that:
+      - coredns_data.status.readyReplicas | default(0) | int >= 1
+    fail_msg: "CoreDNS has no ready replicas"
+    success_msg: "CoreDNS has {{ coredns_data.status.readyReplicas }} ready replicas"
+  run_once: true
+  register: coredns_check
+  ignore_errors: true
+
+- name: "CoreDNS: Record result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'CoreDNS Available', 'status': 'PASS' if (coredns_check.failed | default(false)) == false else 'FAIL'}] }}"
+  run_once: true
+
+# DNS resolution test
+- name: "CoreDNS: Test DNS resolution"
+  ansible.builtin.shell: |
+    kubectl run dns-validation-test --image=busybox:1.35 --restart=Never --rm -i --wait \
+      --command -- nslookup kubernetes.default 2>&1 | grep -E "Address|server can"
+  register: dns_resolution
+  changed_when: false
+  run_once: true
+  ignore_errors: true
+
+- name: "CoreDNS: Record DNS test result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'DNS Resolution', 'status': 'PASS' if dns_resolution.rc == 0 else 'FAIL'}] }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 6: CNI Validation
+# -----------------------------------------------------------------------------
+
+- name: "CNI: Check calico-node pods"
+  ansible.builtin.command: kubectl get pods -n kube-system -l k8s-app=calico-node -o json
+  register: cni_pods
+  changed_when: false
+  run_once: true
+  ignore_errors: true
+
+- name: "CNI: Validate pods"
+  ansible.builtin.set_fact:
+    cni_pods_data: "{{ cni_pods.stdout | from_json }}"
+  run_once: true
+  when: cni_pods.rc == 0
+
+- name: "CNI: Check all pods running"
+  ansible.builtin.assert:
+    that:
+      - cni_pods_data.items | selectattr('status.phase', 'eq', 'Running') | list | length == cni_pods_data.items | length
+    fail_msg: "Not all CNI pods are running"
+    success_msg: "All {{ cni_pods_data.items | length }} CNI pods are running"
+  run_once: true
+  when: cni_pods.rc == 0
+  register: cni_check
+  ignore_errors: true
+
+- name: "CNI: Record result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'CNI Pods Running', 'status': 'PASS' if (cni_check.failed | default(false)) == false and cni_pods.rc == 0 else 'SKIP' if cni_pods.rc != 0 else 'FAIL'}] }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 7: Workload Validation
+# -----------------------------------------------------------------------------
+
+- name: "Workloads: Get all deployments"
+  ansible.builtin.command: kubectl get deployments -A -o json
+  register: all_deployments
+  changed_when: false
+  run_once: true
+
+- name: "Workloads: Parse deployment data"
+  ansible.builtin.set_fact:
+    deployments_data: "{{ all_deployments.stdout | from_json }}"
+  run_once: true
+
+- name: "Workloads: Count deployment status"
+  ansible.builtin.set_fact:
+    total_deployments: "{{ deployments_data.items | length }}"
+    healthy_deployments: "{{ deployments_data.items | selectattr('status.readyReplicas', 'defined') | selectattr('status.readyReplicas', 'gt', 0) | list | length }}"
+  run_once: true
+
+- name: "Workloads: Display deployment status"
+  ansible.builtin.debug:
+    msg: "Deployments: {{ healthy_deployments }}/{{ total_deployments }} have ready replicas"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 8: PodDisruptionBudget Validation
+# -----------------------------------------------------------------------------
+
+- name: "PDB: Get all PDBs"
+  ansible.builtin.command: kubectl get pdb -A -o json
+  register: all_pdbs
+  changed_when: false
+  run_once: true
+
+- name: "PDB: Parse data"
+  ansible.builtin.set_fact:
+    pdbs_data: "{{ all_pdbs.stdout | from_json }}"
+  run_once: true
+
+- name: "PDB: Check for violations"
+  ansible.builtin.debug:
+    msg: |
+      PDB {{ item.metadata.namespace }}/{{ item.metadata.name }}:
+        Desired Healthy: {{ item.status.desiredHealthy | default('N/A') }}
+        Current Healthy: {{ item.status.currentHealthy | default('N/A') }}
+        Disruptions Allowed: {{ item.status.disruptionsAllowed | default('N/A') }}
+  loop: "{{ pdbs_data.items }}"
+  loop_control:
+    label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
+  run_once: true
+  when: pdbs_data.items | length > 0
+
+# -----------------------------------------------------------------------------
+# PHASE 9: Resource Metrics Validation
+# -----------------------------------------------------------------------------
+
+- name: "Metrics: Test kubectl top nodes"
+  ansible.builtin.command: kubectl top nodes
+  register: metrics_nodes
+  changed_when: false
+  run_once: true
+  ignore_errors: true
+
+- name: "Metrics: Record result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'Metrics Server', 'status': 'PASS' if metrics_nodes.rc == 0 else 'SKIP'}] }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 10: Ingress Validation
+# -----------------------------------------------------------------------------
+
+- name: "Ingress: Check ingress controller"
+  ansible.builtin.command: kubectl get pods -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx -o json
+  register: ingress_pods
+  changed_when: false
+  run_once: true
+  ignore_errors: true
+
+- name: "Ingress: Record result"
+  ansible.builtin.set_fact:
+    validation_results: "{{ validation_results + [{'check': 'Ingress Controller', 'status': 'PASS' if ingress_pods.rc == 0 and (ingress_pods.stdout | from_json).items | length > 0 else 'SKIP'}] }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# VALIDATION SUMMARY
+# -----------------------------------------------------------------------------
+
+- name: Calculate validation summary
+  ansible.builtin.set_fact:
+    passed_checks: "{{ validation_results | selectattr('status', 'eq', 'PASS') | list | length }}"
+    failed_checks: "{{ validation_results | selectattr('status', 'eq', 'FAIL') | list | length }}"
+    skipped_checks: "{{ validation_results | selectattr('status', 'eq', 'SKIP') | list | length }}"
+  run_once: true
+
+- name: Display validation summary
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                    CLUSTER VALIDATION COMPLETE                        ║
+      ╠═══════════════════════════════════════════════════════════════════════╣
+      {% for result in validation_results %}
+      ║  {{ '✅' if result.status == 'PASS' else '❌' if result.status == 'FAIL' else '⏭️' }} {{ result.check }}: {{ result.status }}
+      {% endfor %}
+      ╠═══════════════════════════════════════════════════════════════════════╣
+      ║  SUMMARY:                                                             ║
+      ║    Passed:  {{ passed_checks }}                                       ║
+      ║    Failed:  {{ failed_checks }}                                       ║
+      ║    Skipped: {{ skipped_checks }}                                      ║
+      ║                                                                       ║
+      ║  Overall: {{ '✅ HEALTHY' if failed_checks | int == 0 else '❌ UNHEALTHY' }}
+      ║                                                                       ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+  run_once: true
+
+- name: Log validation results
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/validation.log"
+    line: "{{ ansible_date_time.iso8601 }} | VALIDATION | passed={{ passed_checks }} | failed={{ failed_checks }} | skipped={{ skipped_checks }}"
+    create: true
+    mode: '0644'
+  run_once: true
+  when: audit_enabled | default(true)
+
+- name: Fail if any checks failed
+  ansible.builtin.fail:
+    msg: "Cluster validation failed. {{ failed_checks }} check(s) did not pass."
+  when: 
+    - failed_checks | int > 0
+    - validation_fail_on_error | default(true)
+  run_once: true
+

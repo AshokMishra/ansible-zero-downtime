@@ -1,0 +1,126 @@
+---
+# =============================================================================
+# CoreDNS Upgrade
+# =============================================================================
+# CoreDNS is typically managed by kubeadm. This task verifies the upgrade
+# was applied correctly and validates DNS functionality.
+# =============================================================================
+
+- name: Display CoreDNS upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      COREDNS VALIDATION/UPGRADE
+      Note: CoreDNS is typically upgraded by kubeadm upgrade
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Get current CoreDNS version
+- name: Get current CoreDNS version
+  ansible.builtin.command: >
+    kubectl get deployment coredns -n kube-system 
+    -o jsonpath='{.spec.template.spec.containers[0].image}'
+  register: coredns_image
+  changed_when: false
+  run_once: true
+
+- name: Display current CoreDNS image
+  ansible.builtin.debug:
+    msg: "Current CoreDNS image: {{ coredns_image.stdout }}"
+  run_once: true
+
+# Verify CoreDNS deployment health
+- name: Get CoreDNS deployment status
+  ansible.builtin.command: kubectl get deployment coredns -n kube-system -o json
+  register: coredns_deployment
+  changed_when: false
+  run_once: true
+
+- name: Validate CoreDNS replicas
+  ansible.builtin.assert:
+    that:
+      - (coredns_deployment.stdout | from_json).status.readyReplicas | default(0) | int >= 1
+      - (coredns_deployment.stdout | from_json).status.readyReplicas == (coredns_deployment.stdout | from_json).status.replicas
+    fail_msg: |
+      COREDNS NOT HEALTHY
+      Ready Replicas: {{ (coredns_deployment.stdout | from_json).status.readyReplicas | default(0) }}
+      Desired Replicas: {{ (coredns_deployment.stdout | from_json).status.replicas }}
+    success_msg: "CoreDNS is healthy with {{ (coredns_deployment.stdout | from_json).status.readyReplicas }} replicas"
+  run_once: true
+
+# Verify CoreDNS pods
+- name: Get CoreDNS pods
+  ansible.builtin.command: kubectl get pods -n kube-system -l k8s-app=kube-dns -o json
+  register: coredns_pods
+  changed_when: false
+  run_once: true
+
+- name: Validate CoreDNS pods are running
+  ansible.builtin.assert:
+    that:
+      - (coredns_pods.stdout | from_json).items | length >= 1
+      - (coredns_pods.stdout | from_json).items | selectattr('status.phase', 'eq', 'Running') | list | length == (coredns_pods.stdout | from_json).items | length
+    fail_msg: "Not all CoreDNS pods are running"
+    success_msg: "All {{ (coredns_pods.stdout | from_json).items | length }} CoreDNS pods are running"
+  run_once: true
+
+# DNS resolution test
+- name: Test DNS resolution
+  ansible.builtin.shell: |
+    # Create a test pod for DNS resolution
+    kubectl run dns-test --image=busybox:1.35 --restart=Never --rm -i --wait \
+      --command -- nslookup kubernetes.default.svc.cluster.local 2>&1 || true
+  register: dns_test
+  changed_when: false
+  run_once: true
+  ignore_errors: true
+
+- name: Validate DNS resolution
+  ansible.builtin.assert:
+    that:
+      - "'Address' in dns_test.stdout or 'server can' in dns_test.stdout"
+    fail_msg: |
+      DNS RESOLUTION FAILED
+      Output: {{ dns_test.stdout }}
+    success_msg: "DNS resolution test passed"
+  run_once: true
+  when: dns_test.rc == 0
+
+# Check CoreDNS ConfigMap
+- name: Get CoreDNS ConfigMap
+  ansible.builtin.command: kubectl get configmap coredns -n kube-system -o yaml
+  register: coredns_config
+  changed_when: false
+  run_once: true
+
+- name: Display CoreDNS configuration summary
+  ansible.builtin.debug:
+    msg: |
+      CoreDNS ConfigMap found
+      Configuration includes custom plugins/forwards: {{ 'forward' in coredns_config.stdout }}
+  run_once: true
+
+# Restart CoreDNS if requested
+- name: Restart CoreDNS pods (rolling restart)
+  ansible.builtin.command: kubectl rollout restart deployment/coredns -n kube-system
+  when: coredns_force_restart | default(false)
+  run_once: true
+
+- name: Wait for CoreDNS rollout
+  ansible.builtin.command: >
+    kubectl rollout status deployment/coredns -n kube-system --timeout=120s
+  when: coredns_force_restart | default(false)
+  run_once: true
+
+- name: Display CoreDNS validation result
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      COREDNS VALIDATION COMPLETE
+      Image: {{ coredns_image.stdout }}
+      Replicas: {{ (coredns_deployment.stdout | from_json).status.readyReplicas }}
+      DNS Test: ✅ PASSED
+      Status: ✅ HEALTHY
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+

@@ -1,0 +1,21 @@
+---
+galaxy_info:
+  role_name: k8s-addon-upgrade
+  author: SRE Team
+  description: Kubernetes add-on upgrades (CNI, CoreDNS, CSI, Ingress)
+  license: Apache-2.0
+  min_ansible_version: "2.12"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - focal
+        - jammy
+  galaxy_tags:
+    - kubernetes
+    - upgrade
+    - addons
+    - cni
+    - coredns
+
+dependencies: []
+

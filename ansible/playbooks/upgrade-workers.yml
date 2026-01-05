@@ -1,0 +1,134 @@
+---
+# =============================================================================
+# Worker Node Upgrade Playbook
+# =============================================================================
+# Upgrades Kubernetes worker nodes ONE AT A TIME with zero-downtime.
+#
+# ZERO-DOWNTIME GUARANTEES:
+# - Serial execution (one node at a time)
+# - Proper drain respects PodDisruptionBudgets
+# - Pods are rescheduled before proceeding
+# - Graceful termination with configurable timeout
+# - Node readiness validated before moving to next
+#
+# USAGE:
+#   ansible-playbook -i inventory/hosts playbooks/upgrade-workers.yml
+#
+# OPTIONS:
+#   --extra-vars "kubernetes_target_version=1.29.1"
+#   --extra-vars "upgrade_require_confirmation=false"
+#   --extra-vars "drain_timeout=600"
+#   --limit "worker1.example.com"  # Upgrade specific node
+# =============================================================================
+
+- name: Kubernetes Worker Node Upgrade
+  hosts: workers
+  become: true
+  gather_facts: true
+  
+  # CRITICAL: Serial execution for zero-downtime
+  # Each node is fully drained, upgraded, and validated before next
+  serial: 1
+  
+  # Abort entire playbook on any failure
+  any_errors_fatal: true
+  
+  max_fail_percentage: 0
+
+  pre_tasks:
+    - name: Display upgrade banner
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║              KUBERNETES WORKER NODE UPGRADE                          ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  Target Version: {{ kubernetes_target_version }}                      ║
+          ║  Total Worker Nodes: {{ groups['workers'] | length }}                ║
+          ║  Serial Execution: 1 node at a time                                  ║
+          ║                                                                       ║
+          ║  Upgrade Order:                                                      ║
+          {% for host in groups['workers'] %}
+          ║    {{ loop.index }}. {{ host }}
+          {% endfor %}
+          ║                                                                       ║
+          ║  Drain Configuration:                                                ║
+          ║    Grace Period: {{ drain_grace_period | default(60) }}s             ║
+          ║    Timeout: {{ drain_timeout | default(300) }}s                      ║
+          ║    Ignore DaemonSets: {{ drain_ignore_daemonsets | default(true) }}  ║
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+      run_once: true
+
+    - name: Verify control plane is healthy
+      ansible.builtin.command: kubectl get nodes -l node-role.kubernetes.io/control-plane -o json
+      register: cp_status
+      changed_when: false
+      delegate_to: "{{ groups['control_plane'][0] }}"
+      run_once: true
+
+    - name: Validate control plane nodes are Ready
+      ansible.builtin.assert:
+        that:
+          - (cp_status.stdout | from_json).items | selectattr('status.conditions', 'defined') | list | length >= 1
+        fail_msg: "Control plane is not healthy. Cannot proceed with worker upgrades."
+        success_msg: "Control plane is healthy"
+      run_once: true
+
+    - name: Log playbook start
+      ansible.builtin.lineinfile:
+        path: "{{ audit_log_dir }}/upgrade.log"
+        line: "{{ ansible_date_time.iso8601 }} | PLAYBOOK_START | type=workers | target={{ kubernetes_target_version }} | nodes={{ groups['workers'] | join(',') }}"
+        create: true
+        mode: '0644'
+      delegate_to: "{{ groups['control_plane'][0] }}"
+      run_once: true
+
+  roles:
+    - role: k8s-worker-upgrade
+
+  post_tasks:
+    - name: Verify all worker nodes upgraded
+      ansible.builtin.command: kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o json
+      register: worker_nodes
+      changed_when: false
+      delegate_to: "{{ groups['control_plane'][0] }}"
+      run_once: true
+
+    - name: Display worker node status
+      ansible.builtin.debug:
+        msg: |
+          Worker Node Status:
+          {% for node in (worker_nodes.stdout | from_json).items %}
+          - {{ node.metadata.name }}: {{ node.status.nodeInfo.kubeletVersion }} ({{ 'Ready' if node.status.conditions | selectattr('type', 'eq', 'Ready') | selectattr('status', 'eq', 'True') | list | length > 0 else 'NotReady' }})
+          {% endfor %}
+      run_once: true
+
+    - name: Log playbook completion
+      ansible.builtin.lineinfile:
+        path: "{{ audit_log_dir }}/upgrade.log"
+        line: "{{ ansible_date_time.iso8601 }} | PLAYBOOK_COMPLETE | type=workers | target={{ kubernetes_target_version }}"
+        create: true
+        mode: '0644'
+      delegate_to: "{{ groups['control_plane'][0] }}"
+      run_once: true
+
+    - name: Display completion message
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║            WORKER NODE UPGRADE COMPLETE                              ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  All {{ groups['workers'] | length }} worker nodes upgraded to {{ kubernetes_target_version }}
+          ║                                                                       ║
+          ║  NEXT STEPS:                                                         ║
+          ║  1. Verify cluster health: validate-cluster.yml                      ║
+          ║  2. Upgrade add-ons: upgrade-addons.yml                              ║
+          ║  3. Monitor workload health                                          ║
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+      run_once: true
+

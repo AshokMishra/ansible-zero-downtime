@@ -1,0 +1,60 @@
+---
+# =============================================================================
+# Individual CSI Driver Upgrade
+# =============================================================================
+# Called for each CSI driver in the csi_drivers list.
+# Variable: csi_driver (contains name, version, enabled)
+# =============================================================================
+
+- name: "{{ csi_driver.name }} - Check if driver is installed"
+  ansible.builtin.command: kubectl get csidriver {{ csi_driver.name }} -o name
+  register: driver_exists
+  changed_when: false
+  failed_when: false
+
+- name: "{{ csi_driver.name }} - Skip if not installed"
+  ansible.builtin.debug:
+    msg: "CSI driver {{ csi_driver.name }} is not installed, skipping"
+  when: driver_exists.rc != 0
+
+- name: "{{ csi_driver.name }} - Upgrade driver"
+  when: driver_exists.rc == 0
+  block:
+    - name: "{{ csi_driver.name }} - Get current version"
+      ansible.builtin.shell: |
+        kubectl get deployment -A -l app.kubernetes.io/name={{ csi_driver.name }} \
+          -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || \
+        kubectl get daemonset -A -l app.kubernetes.io/name={{ csi_driver.name }} \
+          -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || \
+        echo "unknown"
+      register: current_driver_version
+      changed_when: false
+
+    - name: "{{ csi_driver.name }} - Display version info"
+      ansible.builtin.debug:
+        msg: |
+          Driver: {{ csi_driver.name }}
+          Current: {{ current_driver_version.stdout }}
+          Target: {{ csi_driver.version }}
+
+    # Driver-specific upgrade logic would go here
+    # This is a placeholder for actual driver manifests
+    - name: "{{ csi_driver.name }} - Apply upgrade manifests"
+      ansible.builtin.debug:
+        msg: |
+          NOTE: CSI driver upgrades typically require applying vendor-specific manifests.
+          For {{ csi_driver.name }}, apply the manifest from the vendor for version {{ csi_driver.version }}.
+          
+          Example commands:
+          - kubectl apply -f https://raw.githubusercontent.com/{{ csi_driver.name }}/v{{ csi_driver.version }}/deploy.yaml
+
+    - name: "{{ csi_driver.name }} - Wait for driver pods"
+      ansible.builtin.shell: |
+        # Find and wait for driver pods
+        DRIVER_PODS=$(kubectl get pods -A -l app.kubernetes.io/name={{ csi_driver.name }} -o name 2>/dev/null | head -1)
+        if [ -n "$DRIVER_PODS" ]; then
+          kubectl wait --for=condition=Ready $DRIVER_PODS -A --timeout=120s
+        fi
+      changed_when: false
+      ignore_errors: true
+

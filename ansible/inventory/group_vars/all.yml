@@ -1,0 +1,228 @@
+---
+# =============================================================================
+# Kubernetes Zero-Downtime Upgrade - Global Configuration
+# =============================================================================
+# This file contains all configuration variables for the upgrade process.
+# Review and modify these values before initiating any upgrade.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# VERSION CONFIGURATION
+# -----------------------------------------------------------------------------
+# CRITICAL: Set the target Kubernetes version
+# Format: Major.Minor.Patch (e.g., 1.29.1)
+# Rule: Maximum one minor version upgrade at a time (e.g., 1.28.x -> 1.29.x)
+kubernetes_target_version: "1.29.1"
+
+# Current version (auto-detected, but can be overridden)
+# kubernetes_current_version: "1.28.5"
+
+# Package versions (auto-derived from kubernetes_target_version if not set)
+# kubeadm_version: "{{ kubernetes_target_version }}-1.1"
+# kubelet_version: "{{ kubernetes_target_version }}-1.1"
+# kubectl_version: "{{ kubernetes_target_version }}-1.1"
+
+# -----------------------------------------------------------------------------
+# UPGRADE BEHAVIOR CONTROLS
+# -----------------------------------------------------------------------------
+
+# Enable dry-run mode (no actual changes, validation only)
+upgrade_dry_run: false
+
+# Require manual confirmation at checkpoints
+upgrade_require_confirmation: true
+
+# Maximum time to wait for operations (seconds)
+upgrade_timeouts:
+  drain: 300           # Node drain timeout
+  pod_ready: 180       # Wait for pods to become ready
+  node_ready: 300      # Wait for node to become ready
+  api_available: 60    # Wait for API server availability
+  etcd_healthy: 120    # Wait for etcd cluster health
+
+# Pause between node upgrades (seconds) - allows workload stabilization
+upgrade_node_pause: 30
+
+# Number of times to retry failed operations
+upgrade_max_retries: 3
+
+# Delay between retries (seconds)
+upgrade_retry_delay: 10
+
+# -----------------------------------------------------------------------------
+# DRAIN CONFIGURATION
+# -----------------------------------------------------------------------------
+
+# Grace period for pod termination (seconds)
+drain_grace_period: 60
+
+# Timeout for drain operation (seconds)
+drain_timeout: 300
+
+# Delete pods using emptyDir volumes
+drain_delete_emptydir_data: true
+
+# Ignore DaemonSets during drain (required for CNI, logging, etc.)
+drain_ignore_daemonsets: true
+
+# Force drain even if there are pods not managed by a controller
+drain_force: false
+
+# Disable eviction (use delete instead) - use only if eviction is blocked
+drain_disable_eviction: false
+
+# Pod selector to exclude from drain (label selector format)
+# drain_pod_selector: ""
+
+# -----------------------------------------------------------------------------
+# HEALTH CHECK CONFIGURATION
+# -----------------------------------------------------------------------------
+
+# Minimum number of control plane nodes that must be healthy
+health_min_control_plane_nodes: 2
+
+# Minimum etcd cluster members that must be healthy
+health_min_etcd_members: 2
+
+# Required system namespaces that must have all pods running
+health_required_namespaces:
+  - kube-system
+  - kube-public
+  - kube-node-lease
+
+# Critical deployments that must be available
+health_critical_deployments:
+  - namespace: kube-system
+    name: coredns
+    min_available: 1
+  - namespace: kube-system
+    name: calico-kube-controllers
+    min_available: 1
+
+# Custom health check script (optional)
+# health_custom_script: "/path/to/custom-health-check.sh"
+
+# -----------------------------------------------------------------------------
+# PDB (PodDisruptionBudget) CONFIGURATION
+# -----------------------------------------------------------------------------
+
+# Fail if any PDB would be violated by the drain
+pdb_strict_mode: true
+
+# Namespaces to check for PDB violations (empty = all namespaces)
+pdb_check_namespaces: []
+
+# Namespaces to exclude from PDB checks
+pdb_exclude_namespaces:
+  - kube-system
+  - kube-public
+
+# Minimum disruptions allowed before aborting (0 = abort on any violation)
+pdb_min_available_threshold: 0
+
+# -----------------------------------------------------------------------------
+# ADDON UPGRADE CONFIGURATION
+# -----------------------------------------------------------------------------
+
+# CNI plugin type (calico, cilium, flannel, weave)
+cni_plugin: "calico"
+
+# CNI target version
+cni_target_version: "3.27.0"
+
+# CoreDNS target version (usually managed by kubeadm, but can override)
+# coredns_target_version: ""
+
+# Metrics Server version
+metrics_server_version: "0.7.0"
+
+# Ingress controller type (nginx, traefik, haproxy)
+ingress_controller: "nginx"
+ingress_controller_version: "1.9.5"
+
+# CSI driver configurations
+csi_drivers:
+  - name: "local-path-provisioner"
+    enabled: true
+    version: "0.0.26"
+
+# Addon upgrade order (do not change unless you understand the implications)
+addon_upgrade_order:
+  - cni
+  - coredns
+  - csi
+  - metrics-server
+  - ingress
+
+# -----------------------------------------------------------------------------
+# ROLLBACK CONFIGURATION
+# -----------------------------------------------------------------------------
+
+# Enable automatic rollback on failure
+rollback_auto_enabled: false
+
+# Keep N previous package versions for rollback capability
+rollback_keep_versions: 2
+
+# Snapshot directory for etcd backups
+rollback_snapshot_dir: "/var/lib/etcd-backup"
+
+# Maximum age of valid snapshot for rollback (hours)
+rollback_snapshot_max_age: 24
+
+# -----------------------------------------------------------------------------
+# AUDIT AND LOGGING
+# -----------------------------------------------------------------------------
+
+# Enable detailed audit logging
+audit_enabled: true
+
+# Audit log directory
+audit_log_dir: "/var/log/k8s-upgrade"
+
+# Audit log retention (days)
+audit_log_retention: 90
+
+# Send notifications on upgrade events (slack, email, webhook)
+notify_enabled: false
+# notify_webhook_url: ""
+# notify_slack_channel: ""
+
+# -----------------------------------------------------------------------------
+# SECURITY CONFIGURATION
+# -----------------------------------------------------------------------------
+
+# Verify package signatures
+security_verify_packages: true
+
+# Verify image signatures (requires cosign/notation setup)
+security_verify_images: false
+
+# Allowed package repositories
+security_allowed_repos:
+  - "https://pkgs.k8s.io/core:/stable:/v1.29/deb/"
+  - "https://pkgs.k8s.io/core:/stable:/v1.28/deb/"
+
+# Container registry for Kubernetes images
+kubernetes_image_repository: "registry.k8s.io"
+
+# -----------------------------------------------------------------------------
+# ADVANCED CONFIGURATION
+# -----------------------------------------------------------------------------
+
+# Skip preflight checks (DANGEROUS - use only for debugging)
+skip_preflight_checks: false
+
+# Skip PDB validation (DANGEROUS - may cause service disruption)
+skip_pdb_validation: false
+
+# Allow downgrades (DANGEROUS - may cause data loss)
+allow_downgrade: false
+
+# Enable verbose output
+verbose_mode: false
+
+# Ansible async settings for long-running tasks
+async_timeout: 3600
+async_poll: 15
+

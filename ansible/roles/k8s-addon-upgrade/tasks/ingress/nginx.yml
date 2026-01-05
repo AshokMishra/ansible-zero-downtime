@@ -1,0 +1,165 @@
+---
+# =============================================================================
+# NGINX Ingress Controller Upgrade
+# =============================================================================
+# Upgrades the NGINX Ingress Controller with zero-downtime.
+# Uses rolling update strategy to maintain traffic flow.
+# =============================================================================
+
+- name: Display NGINX Ingress upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      NGINX INGRESS CONTROLLER UPGRADE
+      Target Version: {{ ingress_controller_version }}
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Check installation method (Helm vs manifest)
+- name: Check for Helm-based installation
+  ansible.builtin.command: helm list -n ingress-nginx -o json
+  register: helm_ingress
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Set installation method fact
+  ansible.builtin.set_fact:
+    ingress_uses_helm: "{{ helm_ingress.rc == 0 and (helm_ingress.stdout | from_json | length > 0) }}"
+  run_once: true
+
+# Get current version
+- name: Get current NGINX Ingress version
+  ansible.builtin.shell: |
+    kubectl get deployment -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx \
+      -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || \
+    kubectl get daemonset -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx \
+      -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || \
+    echo "not-found"
+  register: current_ingress_version
+  changed_when: false
+  run_once: true
+
+- name: Display current version
+  ansible.builtin.debug:
+    msg: "Current NGINX Ingress image: {{ current_ingress_version.stdout }}"
+  run_once: true
+
+# Check if ingress-nginx namespace exists
+- name: Check ingress-nginx namespace
+  ansible.builtin.command: kubectl get namespace ingress-nginx
+  register: ingress_ns
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Skip if NGINX Ingress not installed
+  ansible.builtin.debug:
+    msg: "NGINX Ingress Controller not found, skipping"
+  when: ingress_ns.rc != 0
+  run_once: true
+
+# Helm-based upgrade
+- name: Upgrade via Helm
+  when:
+    - ingress_ns.rc == 0
+    - ingress_uses_helm | default(false)
+  block:
+    - name: Update Helm repo
+      ansible.builtin.command: helm repo update
+      changed_when: false
+      run_once: true
+
+    - name: Upgrade NGINX Ingress via Helm
+      ansible.builtin.command: >
+        helm upgrade ingress-nginx ingress-nginx/ingress-nginx
+        --namespace ingress-nginx
+        --version {{ ingress_controller_version }}
+        --wait
+        --timeout 600s
+      register: helm_upgrade
+      run_once: true
+
+    - name: Display Helm upgrade result
+      ansible.builtin.debug:
+        msg: "{{ helm_upgrade.stdout_lines }}"
+      run_once: true
+
+# Manifest-based upgrade
+- name: Upgrade via manifests
+  when:
+    - ingress_ns.rc == 0
+    - not (ingress_uses_helm | default(false))
+  block:
+    - name: Download NGINX Ingress manifest
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v{{ ingress_controller_version }}/deploy/static/provider/cloud/deploy.yaml"
+        dest: /tmp/nginx-ingress-{{ ingress_controller_version }}.yaml
+        mode: '0644'
+      run_once: true
+
+    - name: Apply NGINX Ingress manifest
+      ansible.builtin.command: kubectl apply -f /tmp/nginx-ingress-{{ ingress_controller_version }}.yaml
+      register: manifest_apply
+      run_once: true
+
+    - name: Wait for Ingress Controller rollout
+      ansible.builtin.shell: |
+        # Wait for deployment or daemonset
+        kubectl rollout status deployment/ingress-nginx-controller \
+          -n ingress-nginx --timeout=300s 2>/dev/null || \
+        kubectl rollout status daemonset/ingress-nginx-controller \
+          -n ingress-nginx --timeout=300s 2>/dev/null
+      register: ingress_rollout
+      run_once: true
+
+# Validation
+- name: Validate NGINX Ingress pods
+  when: ingress_ns.rc == 0
+  block:
+    - name: Get Ingress Controller pods
+      ansible.builtin.command: kubectl get pods -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx -o json
+      register: ingress_pods
+      changed_when: false
+      run_once: true
+
+    - name: Validate pods are running
+      ansible.builtin.assert:
+        that:
+          - (ingress_pods.stdout | from_json).items | length > 0
+          - (ingress_pods.stdout | from_json).items | selectattr('status.phase', 'eq', 'Running') | list | length == (ingress_pods.stdout | from_json).items | length
+        fail_msg: "Not all Ingress Controller pods are running"
+        success_msg: "All Ingress Controller pods are running"
+      run_once: true
+
+    - name: Test Ingress Controller health
+      ansible.builtin.shell: |
+        # Get the controller pod and check its health endpoint
+        POD=$(kubectl get pods -n ingress-nginx -l app.kubernetes.io/component=controller -o jsonpath='{.items[0].metadata.name}')
+        kubectl exec -n ingress-nginx $POD -- /nginx-ingress-controller --version 2>/dev/null || echo "version check completed"
+      register: ingress_health
+      changed_when: false
+      run_once: true
+      ignore_errors: true
+
+    - name: Get new NGINX Ingress version
+      ansible.builtin.shell: |
+        kubectl get deployment -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx \
+          -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || \
+        kubectl get daemonset -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx \
+          -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null
+      register: new_ingress_version
+      changed_when: false
+      run_once: true
+
+    - name: Display NGINX Ingress upgrade result
+      ansible.builtin.debug:
+        msg: |
+          ══════════════════════════════════════════════════════════════════════════
+          NGINX INGRESS CONTROLLER UPGRADE COMPLETE
+          Previous: {{ current_ingress_version.stdout }}
+          New: {{ new_ingress_version.stdout }}
+          Status: ✅ SUCCESS
+          ══════════════════════════════════════════════════════════════════════════
+      run_once: true
+

@@ -1,0 +1,38 @@
+---
+# =============================================================================
+# k8s-addon-upgrade - Default Variables
+# =============================================================================
+
+# CNI Configuration
+cni_plugin: "calico"
+cni_target_version: "3.27.0"
+
+# CoreDNS (typically managed by kubeadm)
+coredns_force_restart: false
+
+# Metrics Server
+metrics_server_version: "0.7.0"
+
+# Ingress Controller
+ingress_controller: "nginx"
+ingress_controller_version: "1.9.5"
+
+# CSI Drivers
+csi_drivers:
+  - name: "local-path-provisioner"
+    enabled: true
+    version: "0.0.26"
+csi_test_pvc: false
+
+# Addon upgrade order (strict ordering)
+addon_upgrade_order:
+  - cni
+  - coredns
+  - csi
+  - metrics-server
+  - ingress
+
+# Audit settings
+audit_enabled: true
+audit_log_dir: "/var/log/k8s-upgrade"
+

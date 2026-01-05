@@ -1,0 +1,39 @@
+---
+# =============================================================================
+# k8s-worker-upgrade - Default Variables
+# =============================================================================
+
+# Target Kubernetes version
+kubernetes_target_version: "1.29.1"
+
+# Upgrade behavior
+upgrade_require_confirmation: true
+upgrade_node_pause: 30
+upgrade_max_retries: 3
+upgrade_retry_delay: 10
+
+# Drain configuration
+drain_grace_period: 60
+drain_timeout: 300
+drain_delete_emptydir_data: true
+drain_ignore_daemonsets: true
+drain_force: false
+drain_disable_eviction: false
+
+# PDB settings
+skip_pdb_validation: false
+pdb_strict_mode: true
+pdb_exclude_namespaces:
+  - kube-system
+  - kube-public
+
+# Timeouts
+upgrade_timeouts:
+  node_ready: 300
+  pod_ready: 180
+
+# Other settings
+allow_downgrade: false
+audit_enabled: true
+audit_log_dir: "/var/log/k8s-upgrade"
+

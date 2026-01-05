@@ -1,0 +1,300 @@
+---
+# =============================================================================
+# Kubernetes Control Plane Upgrade
+# =============================================================================
+# This role upgrades control plane nodes one at a time to maintain HA.
+# CRITICAL: Only run this with serial: 1 to ensure quorum is maintained.
+# =============================================================================
+
+- name: Display control plane upgrade banner
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                  CONTROL PLANE UPGRADE - {{ inventory_hostname }}     ║
+      ║                                                                       ║
+      ║  Target Version: {{ kubernetes_target_version }}                      ║
+      ║  Node: {{ inventory_hostname }}                                       ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+
+# -----------------------------------------------------------------------------
+# PHASE 1: Pre-Upgrade Validation
+# -----------------------------------------------------------------------------
+
+- name: Run pre-upgrade checks
+  ansible.builtin.include_role:
+    name: k8s-preflight-checks
+  when: not skip_preflight_checks | default(false)
+
+- name: Determine if this is the first control plane node
+  ansible.builtin.set_fact:
+    is_first_control_plane: "{{ inventory_hostname == groups['control_plane'][0] }}"
+
+- name: Log upgrade start
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/upgrade.log"
+    line: "{{ ansible_date_time.iso8601 }} | CP_UPGRADE_START | node={{ inventory_hostname }} | target={{ kubernetes_target_version }}"
+    create: true
+    mode: '0644'
+  when: audit_enabled | default(true)
+
+# -----------------------------------------------------------------------------
+# PHASE 2: Human Checkpoint (Optional)
+# -----------------------------------------------------------------------------
+
+- name: Human-in-the-loop checkpoint
+  ansible.builtin.pause:
+    prompt: |
+      
+      ══════════════════════════════════════════════════════════════════════════
+      CONTROL PLANE UPGRADE CHECKPOINT
+      ══════════════════════════════════════════════════════════════════════════
+      
+      Node: {{ inventory_hostname }}
+      Target Version: {{ kubernetes_target_version }}
+      Is First Control Plane: {{ is_first_control_plane }}
+      
+      This will:
+      1. Upgrade kubeadm to {{ kubernetes_target_version }}
+      2. Run kubeadm upgrade {{ 'apply' if is_first_control_plane else 'node' }}
+      3. Upgrade kubelet and kubectl
+      4. Restart kubelet service
+      
+      Press ENTER to continue or Ctrl+C to abort...
+      ══════════════════════════════════════════════════════════════════════════
+  when: upgrade_require_confirmation | default(true)
+
+# -----------------------------------------------------------------------------
+# PHASE 3: API Server Availability Check
+# -----------------------------------------------------------------------------
+
+- name: Verify API server is accessible
+  ansible.builtin.command: kubectl get --raw /healthz
+  register: api_health
+  retries: "{{ upgrade_max_retries }}"
+  delay: "{{ upgrade_retry_delay }}"
+  until: api_health.rc == 0
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Verify etcd quorum before upgrade
+  ansible.builtin.command: >
+    kubectl -n kube-system exec etcd-{{ groups['control_plane'][0] }} --
+    etcdctl endpoint health
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
+    --endpoints=https://127.0.0.1:2379
+  register: etcd_health_check
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 4: Package Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Unhold Kubernetes packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: install
+  loop:
+    - kubeadm
+    - kubelet
+    - kubectl
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 0
+
+- name: Upgrade kubeadm to target version
+  ansible.builtin.apt:
+    name: "kubeadm={{ kubernetes_target_version }}-*"
+    state: present
+    allow_downgrade: "{{ allow_downgrade | default(false) }}"
+  register: kubeadm_upgrade
+
+- name: Verify kubeadm version after upgrade
+  ansible.builtin.command: kubeadm version -o short
+  register: kubeadm_version_check
+  changed_when: false
+
+- name: Assert kubeadm version is correct
+  ansible.builtin.assert:
+    that:
+      - kubernetes_target_version in kubeadm_version_check.stdout
+    fail_msg: |
+      KUBEADM VERSION MISMATCH
+      Expected: {{ kubernetes_target_version }}
+      Got: {{ kubeadm_version_check.stdout }}
+    success_msg: "kubeadm upgraded to {{ kubeadm_version_check.stdout }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 5: kubeadm Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Run kubeadm upgrade plan (first control plane only)
+  ansible.builtin.command: kubeadm upgrade plan v{{ kubernetes_target_version }}
+  register: upgrade_plan
+  changed_when: false
+  when: is_first_control_plane
+
+- name: Display upgrade plan
+  ansible.builtin.debug:
+    msg: "{{ upgrade_plan.stdout_lines }}"
+  when: is_first_control_plane
+
+# Execute kubeadm upgrade apply on first control plane
+- name: Execute kubeadm upgrade apply (first control plane)
+  ansible.builtin.command: >
+    kubeadm upgrade apply v{{ kubernetes_target_version }}
+    --yes
+    --certificate-renewal=true
+    --etcd-upgrade=true
+  register: kubeadm_apply
+  when: is_first_control_plane
+  # This is the critical step - no recovery if it fails midway
+
+- name: Log kubeadm upgrade apply result
+  ansible.builtin.debug:
+    msg: "{{ kubeadm_apply.stdout_lines }}"
+  when: 
+    - is_first_control_plane
+    - kubeadm_apply is defined
+
+# Execute kubeadm upgrade node on secondary control planes
+- name: Execute kubeadm upgrade node (secondary control planes)
+  ansible.builtin.command: kubeadm upgrade node
+  register: kubeadm_node
+  when: not is_first_control_plane
+
+- name: Log kubeadm upgrade node result
+  ansible.builtin.debug:
+    msg: "{{ kubeadm_node.stdout_lines }}"
+  when: 
+    - not is_first_control_plane
+    - kubeadm_node is defined
+
+# -----------------------------------------------------------------------------
+# PHASE 6: Kubelet and Kubectl Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Upgrade kubelet and kubectl
+  ansible.builtin.apt:
+    name:
+      - "kubelet={{ kubernetes_target_version }}-*"
+      - "kubectl={{ kubernetes_target_version }}-*"
+    state: present
+    allow_downgrade: "{{ allow_downgrade | default(false) }}"
+  register: kubelet_upgrade
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart kubelet service
+  ansible.builtin.systemd:
+    name: kubelet
+    state: restarted
+    enabled: true
+  register: kubelet_restart
+
+- name: Wait for kubelet to be running
+  ansible.builtin.systemd:
+    name: kubelet
+  register: kubelet_status
+  until: kubelet_status.status.ActiveState == "active"
+  retries: 30
+  delay: 5
+
+# -----------------------------------------------------------------------------
+# PHASE 7: Hold Packages
+# -----------------------------------------------------------------------------
+
+- name: Hold Kubernetes packages at upgraded version
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop:
+    - kubeadm
+    - kubelet
+    - kubectl
+
+# -----------------------------------------------------------------------------
+# PHASE 8: Post-Upgrade Validation
+# -----------------------------------------------------------------------------
+
+- name: Wait for node to be Ready
+  ansible.builtin.command: >
+    kubectl get node {{ inventory_hostname }} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+  register: node_ready
+  until: node_ready.stdout == "True"
+  retries: 60
+  delay: 5
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Verify node version
+  ansible.builtin.command: kubectl get node {{ inventory_hostname }} -o jsonpath='{.status.nodeInfo.kubeletVersion}'
+  register: node_version
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Assert node is running target version
+  ansible.builtin.assert:
+    that:
+      - kubernetes_target_version in node_version.stdout
+    fail_msg: |
+      NODE VERSION MISMATCH
+      Node: {{ inventory_hostname }}
+      Expected: {{ kubernetes_target_version }}
+      Got: {{ node_version.stdout }}
+    success_msg: "Node {{ inventory_hostname }} upgraded to {{ node_version.stdout }}"
+
+- name: Verify API server on this node (if applicable)
+  ansible.builtin.wait_for:
+    host: "{{ ansible_default_ipv4.address }}"
+    port: 6443
+    timeout: "{{ upgrade_timeouts.api_available }}"
+  when: is_first_control_plane or true  # All control plane nodes run API server
+
+- name: Verify control plane components are running
+  ansible.builtin.command: kubectl get pods -n kube-system -l tier=control-plane -o json
+  register: control_plane_pods
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 9: Audit Logging
+# -----------------------------------------------------------------------------
+
+- name: Log successful upgrade
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/upgrade.log"
+    line: "{{ ansible_date_time.iso8601 }} | CP_UPGRADE_SUCCESS | node={{ inventory_hostname }} | version={{ node_version.stdout }}"
+    create: true
+    mode: '0644'
+  when: audit_enabled | default(true)
+
+- name: Display completion message
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║              CONTROL PLANE NODE UPGRADE COMPLETE                      ║
+      ╠═══════════════════════════════════════════════════════════════════════╣
+      ║  Node: {{ inventory_hostname }}
+      ║  Version: {{ node_version.stdout }}
+      ║  Status: ✅ UPGRADED SUCCESSFULLY
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}
+      ╚═══════════════════════════════════════════════════════════════════════╝
+
+# -----------------------------------------------------------------------------
+# PHASE 10: Stabilization Pause
+# -----------------------------------------------------------------------------
+
+- name: Pause for cluster stabilization
+  ansible.builtin.pause:
+    seconds: "{{ upgrade_node_pause }}"
+    prompt: "Waiting {{ upgrade_node_pause }}s for cluster stabilization..."
+  when: upgrade_node_pause | int > 0
+

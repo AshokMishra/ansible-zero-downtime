@@ -1,0 +1,366 @@
+---
+# =============================================================================
+# Kubernetes Worker Node Upgrade
+# =============================================================================
+# This role upgrades worker nodes one at a time using the safe drain pattern:
+# Cordon → Drain → Upgrade → Restart → Validate → Uncordon
+# 
+# CRITICAL: Must be run with serial: 1 to maintain workload availability.
+# =============================================================================
+
+- name: Display worker upgrade banner
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                   WORKER NODE UPGRADE - {{ inventory_hostname }}      ║
+      ║                                                                       ║
+      ║  Target Version: {{ kubernetes_target_version }}                      ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+
+# -----------------------------------------------------------------------------
+# PHASE 1: Pre-Upgrade Validation
+# -----------------------------------------------------------------------------
+
+- name: Verify cluster health before worker upgrade
+  ansible.builtin.command: kubectl get nodes -o json
+  register: nodes_status
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Check for any NotReady nodes
+  ansible.builtin.set_fact:
+    not_ready_nodes: "{{ (nodes_status.stdout | from_json).items | rejectattr('status.conditions', 'selectattr', 'type', 'eq', 'Ready') | list }}"
+
+- name: Validate all nodes are healthy
+  ansible.builtin.assert:
+    that:
+      - (nodes_status.stdout | from_json).items | selectattr('status.conditions', 'contains', {'type': 'Ready', 'status': 'True'}) | list | length == (nodes_status.stdout | from_json).items | length
+    fail_msg: "Some nodes are not Ready. Aborting upgrade."
+    success_msg: "All nodes are Ready"
+
+- name: Log upgrade start
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/upgrade.log"
+    line: "{{ ansible_date_time.iso8601 }} | WORKER_UPGRADE_START | node={{ inventory_hostname }} | target={{ kubernetes_target_version }}"
+    create: true
+    mode: '0644'
+  when: audit_enabled | default(true)
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 2: Human Checkpoint (Optional)
+# -----------------------------------------------------------------------------
+
+- name: Human-in-the-loop checkpoint
+  ansible.builtin.pause:
+    prompt: |
+      
+      ══════════════════════════════════════════════════════════════════════════
+      WORKER NODE UPGRADE CHECKPOINT
+      ══════════════════════════════════════════════════════════════════════════
+      
+      Node: {{ inventory_hostname }}
+      Target Version: {{ kubernetes_target_version }}
+      
+      This will:
+      1. Cordon the node (prevent new pod scheduling)
+      2. Drain existing pods (respecting PDBs)
+      3. Upgrade kubeadm, kubelet, kubectl
+      4. Restart kubelet
+      5. Uncordon the node
+      
+      Press ENTER to continue or Ctrl+C to abort...
+      ══════════════════════════════════════════════════════════════════════════
+  when: upgrade_require_confirmation | default(true)
+
+# -----------------------------------------------------------------------------
+# PHASE 3: PDB Pre-Validation
+# -----------------------------------------------------------------------------
+
+- name: Get pods on this node
+  ansible.builtin.command: kubectl get pods --all-namespaces --field-selector spec.nodeName={{ inventory_hostname }} -o json
+  register: node_pods
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Get all PDBs
+  ansible.builtin.command: kubectl get pdb --all-namespaces -o json
+  register: all_pdbs
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  when: not skip_pdb_validation | default(false)
+
+- name: Validate PDBs will allow drain
+  ansible.builtin.assert:
+    that:
+      - item.status.disruptionsAllowed | default(1) | int > 0 or item.metadata.namespace in pdb_exclude_namespaces
+    fail_msg: |
+      PDB WOULD BLOCK DRAIN
+      PDB: {{ item.metadata.namespace }}/{{ item.metadata.name }}
+      Disruptions Allowed: {{ item.status.disruptionsAllowed | default(0) }}
+      
+      Cannot proceed with drain. Resolution:
+      1. Scale up the affected workload
+      2. Wait for pods to become healthy
+      3. Temporarily modify the PDB
+    success_msg: "PDB {{ item.metadata.namespace }}/{{ item.metadata.name }} allows disruption"
+  loop: "{{ (all_pdbs.stdout | from_json).items }}"
+  loop_control:
+    label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
+  when:
+    - not skip_pdb_validation | default(false)
+    - pdb_strict_mode | default(true)
+    - (all_pdbs.stdout | from_json).items | length > 0
+
+# -----------------------------------------------------------------------------
+# PHASE 4: Cordon Node
+# -----------------------------------------------------------------------------
+
+- name: Cordon the node
+  ansible.builtin.command: kubectl cordon {{ inventory_hostname }}
+  register: cordon_result
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Verify node is cordoned
+  ansible.builtin.command: kubectl get node {{ inventory_hostname }} -o jsonpath='{.spec.unschedulable}'
+  register: cordon_check
+  until: cordon_check.stdout == "true"
+  retries: 5
+  delay: 2
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Log cordon event
+  ansible.builtin.debug:
+    msg: "Node {{ inventory_hostname }} cordoned successfully"
+
+# -----------------------------------------------------------------------------
+# PHASE 5: Drain Node (Safe Drain)
+# -----------------------------------------------------------------------------
+
+- name: Build drain command
+  ansible.builtin.set_fact:
+    drain_cmd: >-
+      kubectl drain {{ inventory_hostname }}
+      --ignore-daemonsets={{ drain_ignore_daemonsets | default(true) | lower }}
+      --delete-emptydir-data={{ drain_delete_emptydir_data | default(true) | lower }}
+      --grace-period={{ drain_grace_period | default(60) }}
+      --timeout={{ drain_timeout | default(300) }}s
+      {% if drain_force | default(false) %}--force{% endif %}
+      {% if drain_disable_eviction | default(false) %}--disable-eviction{% endif %}
+      {% if drain_pod_selector | default('') | length > 0 %}--pod-selector={{ drain_pod_selector }}{% endif %}
+
+- name: Display drain command
+  ansible.builtin.debug:
+    msg: "Executing: {{ drain_cmd }}"
+
+- name: Drain the node
+  ansible.builtin.command: "{{ drain_cmd }}"
+  register: drain_result
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  # Drain can take time, especially with graceful termination
+
+- name: Log drain result
+  ansible.builtin.debug:
+    msg: "{{ drain_result.stdout_lines }}"
+
+- name: Verify all pods evicted (except DaemonSets)
+  ansible.builtin.command: >
+    kubectl get pods --all-namespaces
+    --field-selector spec.nodeName={{ inventory_hostname }}
+    -o jsonpath='{.items[?(@.metadata.ownerReferences[0].kind!="DaemonSet")].metadata.name}'
+  register: remaining_pods
+  until: remaining_pods.stdout | length == 0
+  retries: 30
+  delay: 10
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 6: Package Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Unhold Kubernetes packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: install
+  loop:
+    - kubeadm
+    - kubelet
+    - kubectl
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 0
+
+- name: Upgrade kubeadm
+  ansible.builtin.apt:
+    name: "kubeadm={{ kubernetes_target_version }}-*"
+    state: present
+    allow_downgrade: "{{ allow_downgrade | default(false) }}"
+
+- name: Run kubeadm upgrade node
+  ansible.builtin.command: kubeadm upgrade node
+  register: kubeadm_upgrade
+  # kubeadm upgrade node updates kubelet config
+
+- name: Display kubeadm upgrade output
+  ansible.builtin.debug:
+    msg: "{{ kubeadm_upgrade.stdout_lines }}"
+
+- name: Upgrade kubelet and kubectl
+  ansible.builtin.apt:
+    name:
+      - "kubelet={{ kubernetes_target_version }}-*"
+      - "kubectl={{ kubernetes_target_version }}-*"
+    state: present
+    allow_downgrade: "{{ allow_downgrade | default(false) }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 7: Restart Kubelet
+# -----------------------------------------------------------------------------
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart kubelet
+  ansible.builtin.systemd:
+    name: kubelet
+    state: restarted
+    enabled: true
+
+- name: Wait for kubelet to be active
+  ansible.builtin.systemd:
+    name: kubelet
+  register: kubelet_status
+  until: kubelet_status.status.ActiveState == "active"
+  retries: 30
+  delay: 5
+
+# -----------------------------------------------------------------------------
+# PHASE 8: Hold Packages
+# -----------------------------------------------------------------------------
+
+- name: Hold Kubernetes packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop:
+    - kubeadm
+    - kubelet
+    - kubectl
+
+# -----------------------------------------------------------------------------
+# PHASE 9: Node Ready Validation
+# -----------------------------------------------------------------------------
+
+- name: Wait for node to be Ready
+  ansible.builtin.command: >
+    kubectl get node {{ inventory_hostname }}
+    -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+  register: node_ready
+  until: node_ready.stdout == "True"
+  retries: 60
+  delay: 5
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Verify node version
+  ansible.builtin.command: kubectl get node {{ inventory_hostname }} -o jsonpath='{.status.nodeInfo.kubeletVersion}'
+  register: node_version
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Assert node version is correct
+  ansible.builtin.assert:
+    that:
+      - kubernetes_target_version in node_version.stdout
+    fail_msg: |
+      NODE VERSION MISMATCH
+      Expected: {{ kubernetes_target_version }}
+      Got: {{ node_version.stdout }}
+    success_msg: "Node upgraded to {{ node_version.stdout }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 10: Uncordon Node
+# -----------------------------------------------------------------------------
+
+- name: Uncordon the node
+  ansible.builtin.command: kubectl uncordon {{ inventory_hostname }}
+  register: uncordon_result
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Verify node is schedulable
+  ansible.builtin.command: kubectl get node {{ inventory_hostname }} -o jsonpath='{.spec.unschedulable}'
+  register: uncordon_check
+  until: uncordon_check.stdout == "" or uncordon_check.stdout == "false"
+  retries: 5
+  delay: 2
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+# -----------------------------------------------------------------------------
+# PHASE 11: Post-Upgrade Validation
+# -----------------------------------------------------------------------------
+
+- name: Wait for pods to be scheduled back
+  ansible.builtin.pause:
+    seconds: 10
+    prompt: "Waiting for scheduler to place pods..."
+
+- name: Validate workload pods are running
+  ansible.builtin.command: kubectl get pods --all-namespaces -o json
+  register: all_pods
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Check for failed pods
+  ansible.builtin.set_fact:
+    failed_pods: "{{ (all_pods.stdout | from_json).items | selectattr('status.phase', 'ne', 'Running') | selectattr('status.phase', 'ne', 'Succeeded') | list }}"
+
+- name: Display warning if there are non-running pods
+  ansible.builtin.debug:
+    msg: |
+      ⚠️  WARNING: Some pods are not in Running/Succeeded state
+      Count: {{ failed_pods | length }}
+      This may be expected during upgrade stabilization.
+  when: failed_pods | length > 0
+
+# -----------------------------------------------------------------------------
+# PHASE 12: Audit Logging
+# -----------------------------------------------------------------------------
+
+- name: Log successful upgrade
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/upgrade.log"
+    line: "{{ ansible_date_time.iso8601 }} | WORKER_UPGRADE_SUCCESS | node={{ inventory_hostname }} | version={{ node_version.stdout }}"
+    create: true
+    mode: '0644'
+  when: audit_enabled | default(true)
+  delegate_to: "{{ groups['control_plane'][0] }}"
+
+- name: Display completion message
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                 WORKER NODE UPGRADE COMPLETE                          ║
+      ╠═══════════════════════════════════════════════════════════════════════╣
+      ║  Node: {{ inventory_hostname }}
+      ║  Version: {{ node_version.stdout }}
+      ║  Status: ✅ UPGRADED SUCCESSFULLY
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}
+      ╚═══════════════════════════════════════════════════════════════════════╝
+
+# -----------------------------------------------------------------------------
+# PHASE 13: Stabilization Pause
+# -----------------------------------------------------------------------------
+
+- name: Pause for workload stabilization
+  ansible.builtin.pause:
+    seconds: "{{ upgrade_node_pause }}"
+    prompt: "Waiting {{ upgrade_node_pause }}s for workload stabilization..."
+  when: upgrade_node_pause | int > 0
+

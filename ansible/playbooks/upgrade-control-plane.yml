@@ -1,0 +1,118 @@
+---
+# =============================================================================
+# Control Plane Upgrade Playbook
+# =============================================================================
+# Upgrades Kubernetes control plane nodes ONE AT A TIME to maintain HA.
+#
+# CRITICAL SAFETY MEASURES:
+# - serial: 1 ensures only one node is upgraded at a time
+# - Preflight checks validate cluster health before each node
+# - etcd quorum is verified before and after each upgrade
+# - Human confirmation checkpoint (optional)
+#
+# USAGE:
+#   ansible-playbook -i inventory/hosts playbooks/upgrade-control-plane.yml
+#
+# OPTIONS:
+#   --extra-vars "kubernetes_target_version=1.29.1"
+#   --extra-vars "upgrade_require_confirmation=false"  # Skip confirmations
+#   --check                                             # Dry run
+# =============================================================================
+
+- name: Kubernetes Control Plane Upgrade
+  hosts: control_plane
+  become: true
+  gather_facts: true
+  
+  # CRITICAL: Serial execution - one node at a time
+  # This maintains quorum and API availability
+  serial: 1
+  
+  # Stop on first failure to prevent cascading issues
+  any_errors_fatal: true
+  
+  # Maximum time for a single node upgrade
+  max_fail_percentage: 0
+
+  pre_tasks:
+    - name: Display upgrade banner
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║            KUBERNETES CONTROL PLANE UPGRADE                          ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  Target Version: {{ kubernetes_target_version }}                      ║
+          ║  Total Control Plane Nodes: {{ groups['control_plane'] | length }}   ║
+          ║  Serial Execution: 1 node at a time                                  ║
+          ║                                                                       ║
+          ║  Upgrade Order:                                                      ║
+          {% for host in groups['control_plane'] %}
+          ║    {{ loop.index }}. {{ host }}{{ ' (PRIMARY)' if loop.first else '' }}
+          {% endfor %}
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+      run_once: true
+
+    - name: Create audit log directory
+      ansible.builtin.file:
+        path: "{{ audit_log_dir }}"
+        state: directory
+        mode: '0755'
+      run_once: true
+
+    - name: Log playbook start
+      ansible.builtin.lineinfile:
+        path: "{{ audit_log_dir }}/upgrade.log"
+        line: "{{ ansible_date_time.iso8601 }} | PLAYBOOK_START | type=control-plane | target={{ kubernetes_target_version }} | nodes={{ groups['control_plane'] | join(',') }}"
+        create: true
+        mode: '0644'
+      run_once: true
+
+  roles:
+    - role: k8s-control-plane-upgrade
+
+  post_tasks:
+    - name: Verify all control plane nodes upgraded
+      ansible.builtin.command: kubectl get nodes -l node-role.kubernetes.io/control-plane -o json
+      register: cp_nodes
+      changed_when: false
+      delegate_to: "{{ groups['control_plane'][0] }}"
+      run_once: true
+
+    - name: Display control plane status
+      ansible.builtin.debug:
+        msg: |
+          Control Plane Node Status:
+          {% for node in (cp_nodes.stdout | from_json).items %}
+          - {{ node.metadata.name }}: {{ node.status.nodeInfo.kubeletVersion }}
+          {% endfor %}
+      run_once: true
+
+    - name: Log playbook completion
+      ansible.builtin.lineinfile:
+        path: "{{ audit_log_dir }}/upgrade.log"
+        line: "{{ ansible_date_time.iso8601 }} | PLAYBOOK_COMPLETE | type=control-plane | target={{ kubernetes_target_version }}"
+        create: true
+        mode: '0644'
+      run_once: true
+
+    - name: Display completion message
+      ansible.builtin.debug:
+        msg: |
+          ╔═══════════════════════════════════════════════════════════════════════╗
+          ║          CONTROL PLANE UPGRADE COMPLETE                              ║
+          ╠═══════════════════════════════════════════════════════════════════════╣
+          ║                                                                       ║
+          ║  All {{ groups['control_plane'] | length }} control plane nodes upgraded to {{ kubernetes_target_version }}
+          ║                                                                       ║
+          ║  NEXT STEPS:                                                         ║
+          ║  1. Verify cluster health: validate-cluster.yml                      ║
+          ║  2. Upgrade workers: upgrade-workers.yml                             ║
+          ║  3. Upgrade add-ons: upgrade-addons.yml                              ║
+          ║                                                                       ║
+          ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+          ╚═══════════════════════════════════════════════════════════════════════╝
+      run_once: true
+

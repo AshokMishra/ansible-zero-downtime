@@ -1,0 +1,114 @@
+---
+# =============================================================================
+# Metrics Server Upgrade
+# =============================================================================
+# Upgrades the Metrics Server for resource metrics collection.
+# Metrics Server is required for HPA and kubectl top commands.
+# =============================================================================
+
+- name: Display Metrics Server upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      METRICS SERVER UPGRADE
+      Target Version: {{ metrics_server_version }}
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Check if Metrics Server is installed
+- name: Check if Metrics Server exists
+  ansible.builtin.command: kubectl get deployment metrics-server -n kube-system -o name
+  register: metrics_server_exists
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Skip if Metrics Server not installed
+  ansible.builtin.debug:
+    msg: "Metrics Server is not installed, skipping upgrade"
+  when: metrics_server_exists.rc != 0
+  run_once: true
+
+- name: Upgrade Metrics Server
+  when: metrics_server_exists.rc == 0
+  block:
+    # Get current version
+    - name: Get current Metrics Server version
+      ansible.builtin.command: >
+        kubectl get deployment metrics-server -n kube-system 
+        -o jsonpath='{.spec.template.spec.containers[0].image}'
+      register: current_metrics_version
+      changed_when: false
+      run_once: true
+
+    - name: Display current version
+      ansible.builtin.debug:
+        msg: "Current Metrics Server image: {{ current_metrics_version.stdout }}"
+      run_once: true
+
+    # Download new manifest
+    - name: Download Metrics Server manifest
+      ansible.builtin.get_url:
+        url: "https://github.com/kubernetes-sigs/metrics-server/releases/download/v{{ metrics_server_version }}/components.yaml"
+        dest: /tmp/metrics-server-{{ metrics_server_version }}.yaml
+        mode: '0644'
+      run_once: true
+
+    # Apply the manifest
+    - name: Apply Metrics Server manifest
+      ansible.builtin.command: kubectl apply -f /tmp/metrics-server-{{ metrics_server_version }}.yaml
+      register: metrics_server_apply
+      run_once: true
+
+    # Wait for rollout
+    - name: Wait for Metrics Server rollout
+      ansible.builtin.command: >
+        kubectl rollout status deployment/metrics-server 
+        -n kube-system 
+        --timeout=180s
+      register: metrics_server_rollout
+      run_once: true
+
+    # Validate
+    - name: Wait for Metrics Server to be ready
+      ansible.builtin.pause:
+        seconds: 30
+        prompt: "Waiting for Metrics Server to collect data..."
+      run_once: true
+
+    - name: Test Metrics Server functionality
+      ansible.builtin.command: kubectl top nodes
+      register: metrics_test
+      changed_when: false
+      retries: 5
+      delay: 10
+      until: metrics_test.rc == 0
+      run_once: true
+      ignore_errors: true
+
+    - name: Display metrics test result
+      ansible.builtin.debug:
+        msg: "{{ metrics_test.stdout_lines }}"
+      when: metrics_test.rc == 0
+      run_once: true
+
+    # Get new version
+    - name: Get new Metrics Server version
+      ansible.builtin.command: >
+        kubectl get deployment metrics-server -n kube-system 
+        -o jsonpath='{.spec.template.spec.containers[0].image}'
+      register: new_metrics_version
+      changed_when: false
+      run_once: true
+
+    - name: Display Metrics Server upgrade result
+      ansible.builtin.debug:
+        msg: |
+          ══════════════════════════════════════════════════════════════════════════
+          METRICS SERVER UPGRADE COMPLETE
+          Previous: {{ current_metrics_version.stdout }}
+          New: {{ new_metrics_version.stdout }}
+          Status: ✅ SUCCESS
+          ══════════════════════════════════════════════════════════════════════════
+      run_once: true
+

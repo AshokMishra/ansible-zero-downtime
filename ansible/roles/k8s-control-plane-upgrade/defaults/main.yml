@@ -1,0 +1,28 @@
+---
+# =============================================================================
+# k8s-control-plane-upgrade - Default Variables
+# =============================================================================
+
+# Target Kubernetes version
+kubernetes_target_version: "1.29.1"
+
+# Upgrade behavior
+upgrade_require_confirmation: true
+upgrade_node_pause: 30
+upgrade_max_retries: 3
+upgrade_retry_delay: 10
+
+# Timeouts
+upgrade_timeouts:
+  api_available: 60
+  node_ready: 300
+  etcd_healthy: 120
+
+# Preflight checks
+skip_preflight_checks: false
+allow_downgrade: false
+
+# Audit logging
+audit_enabled: true
+audit_log_dir: "/var/log/k8s-upgrade"
+

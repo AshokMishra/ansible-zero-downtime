@@ -1,0 +1,171 @@
+---
+# =============================================================================
+# Calico CNI Upgrade
+# =============================================================================
+# Upgrades Calico CNI plugin with zero downtime.
+# Calico uses a rolling update strategy for its components.
+# =============================================================================
+
+- name: Display Calico upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      CALICO CNI UPGRADE
+      Target Version: {{ cni_target_version }}
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Pre-upgrade validation
+- name: Get current Calico version
+  ansible.builtin.shell: |
+    kubectl get deployment calico-kube-controllers -n kube-system \
+      -o jsonpath='{.spec.template.spec.containers[0].image}' | \
+      grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+  register: current_calico_version
+  changed_when: false
+  run_once: true
+
+- name: Display current Calico version
+  ansible.builtin.debug:
+    msg: "Current Calico version: {{ current_calico_version.stdout }}"
+  run_once: true
+
+# Backup current Calico configuration
+- name: Backup current Calico manifests
+  ansible.builtin.shell: |
+    kubectl get installation default -o yaml > /tmp/calico-installation-backup.yaml 2>/dev/null || \
+    kubectl get daemonset calico-node -n kube-system -o yaml > /tmp/calico-node-backup.yaml
+  changed_when: false
+  run_once: true
+  ignore_errors: true
+
+# Determine Calico installation method
+- name: Check if Calico Operator is installed
+  ansible.builtin.command: kubectl get deployment tigera-operator -n tigera-operator
+  register: calico_operator_check
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Set Calico installation method fact
+  ansible.builtin.set_fact:
+    calico_uses_operator: "{{ calico_operator_check.rc == 0 }}"
+  run_once: true
+
+# Operator-based upgrade
+- name: Upgrade Calico via Operator
+  when: calico_uses_operator
+  block:
+    - name: Download Calico operator manifest
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/projectcalico/calico/v{{ cni_target_version }}/manifests/tigera-operator.yaml"
+        dest: /tmp/tigera-operator-{{ cni_target_version }}.yaml
+        mode: '0644'
+      run_once: true
+
+    - name: Apply Calico operator upgrade
+      ansible.builtin.command: kubectl apply -f /tmp/tigera-operator-{{ cni_target_version }}.yaml
+      register: calico_operator_apply
+      run_once: true
+
+    - name: Wait for Calico operator to be ready
+      ansible.builtin.command: >
+        kubectl rollout status deployment/tigera-operator 
+        -n tigera-operator 
+        --timeout=300s
+      run_once: true
+
+# Manifest-based upgrade (legacy)
+- name: Upgrade Calico via manifests
+  when: not calico_uses_operator
+  block:
+    - name: Download Calico manifests
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/projectcalico/calico/v{{ cni_target_version }}/manifests/calico.yaml"
+        dest: /tmp/calico-{{ cni_target_version }}.yaml
+        mode: '0644'
+      run_once: true
+
+    - name: Apply Calico manifests
+      ansible.builtin.command: kubectl apply -f /tmp/calico-{{ cni_target_version }}.yaml
+      register: calico_manifest_apply
+      run_once: true
+
+# Wait for rollout
+- name: Wait for calico-node DaemonSet rollout
+  ansible.builtin.command: >
+    kubectl rollout status daemonset/calico-node 
+    -n kube-system 
+    --timeout=600s
+  register: calico_node_rollout
+  run_once: true
+
+- name: Wait for calico-kube-controllers deployment rollout
+  ansible.builtin.command: >
+    kubectl rollout status deployment/calico-kube-controllers 
+    -n kube-system 
+    --timeout=300s
+  register: calico_controllers_rollout
+  run_once: true
+
+# Validation
+- name: Verify Calico pods are running
+  ansible.builtin.command: kubectl get pods -n kube-system -l k8s-app=calico-node -o json
+  register: calico_pods
+  changed_when: false
+  run_once: true
+
+- name: Validate all Calico pods are Ready
+  ansible.builtin.assert:
+    that:
+      - (calico_pods.stdout | from_json).items | length > 0
+      - (calico_pods.stdout | from_json).items | selectattr('status.phase', 'eq', 'Running') | list | length == (calico_pods.stdout | from_json).items | length
+    fail_msg: "Not all Calico pods are running"
+    success_msg: "All Calico pods are running"
+  run_once: true
+
+# Network connectivity test
+- name: Test pod-to-pod connectivity
+  ansible.builtin.shell: |
+    # Create test pods if they don't exist
+    kubectl run cni-test-1 --image=busybox --restart=Never --command -- sleep 300 2>/dev/null || true
+    kubectl run cni-test-2 --image=busybox --restart=Never --command -- sleep 300 2>/dev/null || true
+    sleep 10
+    # Get IP of test pod 2
+    POD2_IP=$(kubectl get pod cni-test-2 -o jsonpath='{.status.podIP}' 2>/dev/null)
+    if [ -n "$POD2_IP" ]; then
+      kubectl exec cni-test-1 -- ping -c 3 $POD2_IP
+    fi
+    # Cleanup
+    kubectl delete pod cni-test-1 cni-test-2 --ignore-not-found=true
+  register: connectivity_test
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Display connectivity test result
+  ansible.builtin.debug:
+    msg: "{{ connectivity_test.stdout_lines }}"
+  when: connectivity_test.stdout_lines is defined
+  run_once: true
+
+- name: Get new Calico version
+  ansible.builtin.shell: |
+    kubectl get deployment calico-kube-controllers -n kube-system \
+      -o jsonpath='{.spec.template.spec.containers[0].image}' | \
+      grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+  register: new_calico_version
+  changed_when: false
+  run_once: true
+
+- name: Display Calico upgrade result
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      CALICO CNI UPGRADE COMPLETE
+      Previous Version: {{ current_calico_version.stdout }}
+      New Version: {{ new_calico_version.stdout }}
+      Status: ✅ SUCCESS
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+

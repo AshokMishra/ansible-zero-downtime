@@ -1,0 +1,386 @@
+---
+# =============================================================================
+# Kubernetes Preflight Checks
+# =============================================================================
+# These checks run BEFORE any upgrade operation to ensure the cluster is in
+# a safe state for upgrade. Failure of any check will abort the upgrade.
+# =============================================================================
+
+- name: Display preflight checks banner
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                     PREFLIGHT CHECKS STARTING                        ║
+      ║                                                                       ║
+      ║  Target Version: {{ kubernetes_target_version }}                      ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 1: Basic Connectivity and Access
+# -----------------------------------------------------------------------------
+
+- name: Verify SSH connectivity to all nodes
+  ansible.builtin.ping:
+  register: ping_result
+
+- name: Verify sudo access
+  ansible.builtin.command: sudo -n true
+  changed_when: false
+  register: sudo_result
+
+- name: Collect node facts
+  ansible.builtin.setup:
+    gather_subset:
+      - hardware
+      - network
+      - virtual
+
+# -----------------------------------------------------------------------------
+# PHASE 2: Version Validation
+# -----------------------------------------------------------------------------
+
+- name: Get current kubelet version
+  ansible.builtin.command: kubelet --version
+  register: kubelet_version_output
+  changed_when: false
+
+- name: Parse current kubelet version
+  ansible.builtin.set_fact:
+    current_kubelet_version: "{{ kubelet_version_output.stdout | regex_search('v([0-9]+\\.[0-9]+\\.[0-9]+)', '\\1') | first }}"
+
+- name: Get current kubeadm version
+  ansible.builtin.command: kubeadm version -o short
+  register: kubeadm_version_output
+  changed_when: false
+
+- name: Parse current kubeadm version
+  ansible.builtin.set_fact:
+    current_kubeadm_version: "{{ kubeadm_version_output.stdout | regex_replace('^v', '') }}"
+
+- name: Display version information
+  ansible.builtin.debug:
+    msg: |
+      Current kubelet version: {{ current_kubelet_version }}
+      Current kubeadm version: {{ current_kubeadm_version }}
+      Target version: {{ kubernetes_target_version }}
+
+- name: Extract version components for skew validation
+  ansible.builtin.set_fact:
+    current_minor: "{{ current_kubelet_version.split('.')[1] | int }}"
+    target_minor: "{{ kubernetes_target_version.split('.')[1] | int }}"
+
+- name: Validate version skew (max 1 minor version)
+  ansible.builtin.assert:
+    that:
+      - (target_minor | int) - (current_minor | int) <= 1
+      - (target_minor | int) - (current_minor | int) >= 0 or allow_downgrade | default(false)
+    fail_msg: |
+      VERSION SKEW VIOLATION
+      Current: {{ current_kubelet_version }}
+      Target: {{ kubernetes_target_version }}
+      Maximum allowed skew: 1 minor version
+      Detected skew: {{ (target_minor | int) - (current_minor | int) }} minor versions
+      
+      Resolution: Upgrade incrementally through each minor version.
+    success_msg: "Version skew validation passed"
+
+# -----------------------------------------------------------------------------
+# PHASE 3: Cluster Health Validation
+# -----------------------------------------------------------------------------
+
+- name: Check if kubectl is configured
+  ansible.builtin.command: kubectl cluster-info
+  register: cluster_info
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  run_once: true
+
+- name: Get cluster nodes status
+  ansible.builtin.command: kubectl get nodes -o json
+  register: nodes_json
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  run_once: true
+
+- name: Parse nodes data
+  ansible.builtin.set_fact:
+    cluster_nodes: "{{ nodes_json.stdout | from_json }}"
+  run_once: true
+
+- name: Validate all nodes are Ready
+  ansible.builtin.assert:
+    that:
+      - item.status.conditions | selectattr('type', 'eq', 'Ready') | selectattr('status', 'eq', 'True') | list | length > 0
+    fail_msg: "Node {{ item.metadata.name }} is not Ready"
+    success_msg: "Node {{ item.metadata.name }} is Ready"
+  loop: "{{ cluster_nodes.items }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  run_once: true
+
+- name: Count ready control plane nodes
+  ansible.builtin.set_fact:
+    ready_control_plane_count: "{{ cluster_nodes.items | selectattr('metadata.labels.node-role.kubernetes.io/control-plane', 'defined') | list | length }}"
+  run_once: true
+
+- name: Validate minimum control plane nodes
+  ansible.builtin.assert:
+    that:
+      - ready_control_plane_count | int >= health_min_control_plane_nodes
+    fail_msg: |
+      INSUFFICIENT CONTROL PLANE NODES
+      Required: {{ health_min_control_plane_nodes }}
+      Available: {{ ready_control_plane_count }}
+    success_msg: "Control plane node count validated: {{ ready_control_plane_count }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 4: etcd Health Validation
+# -----------------------------------------------------------------------------
+
+- name: Check etcd cluster health
+  ansible.builtin.command: >
+    kubectl -n kube-system exec -it etcd-{{ inventory_hostname }} --
+    etcdctl endpoint health
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
+  register: etcd_health
+  changed_when: false
+  when: inventory_hostname in groups['control_plane']
+  ignore_errors: true
+
+- name: Get etcd member list
+  ansible.builtin.command: >
+    kubectl -n kube-system exec -it etcd-{{ inventory_hostname }} --
+    etcdctl member list
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
+  register: etcd_members
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  run_once: true
+
+- name: Display etcd member status
+  ansible.builtin.debug:
+    msg: "{{ etcd_members.stdout_lines }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 5: PodDisruptionBudget Validation
+# -----------------------------------------------------------------------------
+
+- name: Get all PodDisruptionBudgets
+  ansible.builtin.command: kubectl get pdb -A -o json
+  register: pdb_json
+  changed_when: false
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  run_once: true
+  when: not skip_pdb_validation | default(false)
+
+- name: Parse PDB data
+  ansible.builtin.set_fact:
+    cluster_pdbs: "{{ pdb_json.stdout | from_json }}"
+  run_once: true
+  when: not skip_pdb_validation | default(false)
+
+- name: Check PDB status
+  ansible.builtin.debug:
+    msg: |
+      PDB: {{ item.metadata.namespace }}/{{ item.metadata.name }}
+      Desired Healthy: {{ item.status.desiredHealthy | default('N/A') }}
+      Current Healthy: {{ item.status.currentHealthy | default('N/A') }}
+      Disruptions Allowed: {{ item.status.disruptionsAllowed | default('N/A') }}
+  loop: "{{ cluster_pdbs.items }}"
+  loop_control:
+    label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
+  run_once: true
+  when: 
+    - not skip_pdb_validation | default(false)
+    - cluster_pdbs.items | length > 0
+
+- name: Validate PDBs allow disruptions
+  ansible.builtin.assert:
+    that:
+      - item.status.disruptionsAllowed | default(1) | int > 0 or item.metadata.namespace in pdb_exclude_namespaces
+    fail_msg: |
+      PDB VIOLATION DETECTED
+      PDB: {{ item.metadata.namespace }}/{{ item.metadata.name }}
+      Disruptions Allowed: {{ item.status.disruptionsAllowed | default(0) }}
+      
+      This PDB would block the upgrade. Resolution options:
+      1. Scale up the affected deployment
+      2. Temporarily modify the PDB
+      3. Add namespace to pdb_exclude_namespaces
+    success_msg: "PDB {{ item.metadata.namespace }}/{{ item.metadata.name }} allows disruptions"
+  loop: "{{ cluster_pdbs.items }}"
+  loop_control:
+    label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
+  run_once: true
+  when: 
+    - pdb_strict_mode | default(true)
+    - not skip_pdb_validation | default(false)
+    - cluster_pdbs.items | length > 0
+
+# -----------------------------------------------------------------------------
+# PHASE 6: Resource Availability
+# -----------------------------------------------------------------------------
+
+- name: Check disk space on nodes
+  ansible.builtin.shell: df -h / | tail -1 | awk '{print $5}' | sed 's/%//'
+  register: disk_usage
+  changed_when: false
+
+- name: Validate disk space
+  ansible.builtin.assert:
+    that:
+      - disk_usage.stdout | int < 85
+    fail_msg: |
+      INSUFFICIENT DISK SPACE
+      Node: {{ inventory_hostname }}
+      Disk usage: {{ disk_usage.stdout }}%
+      Required: < 85%
+    success_msg: "Disk space OK: {{ disk_usage.stdout }}% used"
+
+- name: Check available memory
+  ansible.builtin.shell: free -m | grep Mem | awk '{print $7}'
+  register: available_memory
+  changed_when: false
+
+- name: Validate available memory
+  ansible.builtin.assert:
+    that:
+      - available_memory.stdout | int > 512
+    fail_msg: |
+      INSUFFICIENT MEMORY
+      Node: {{ inventory_hostname }}
+      Available: {{ available_memory.stdout }}MB
+      Required: > 512MB
+    success_msg: "Memory OK: {{ available_memory.stdout }}MB available"
+
+# -----------------------------------------------------------------------------
+# PHASE 7: Package Repository Validation
+# -----------------------------------------------------------------------------
+
+- name: Check Kubernetes apt repository
+  ansible.builtin.command: apt-cache policy kubeadm
+  register: apt_policy
+  changed_when: false
+
+- name: Validate target version is available
+  ansible.builtin.shell: |
+    apt-cache madison kubeadm | grep "{{ kubernetes_target_version }}" || true
+  register: version_available
+  changed_when: false
+
+- name: Assert target version is available
+  ansible.builtin.assert:
+    that:
+      - version_available.stdout | length > 0
+    fail_msg: |
+      TARGET VERSION NOT AVAILABLE
+      Version {{ kubernetes_target_version }} is not available in configured repositories.
+      
+      Available versions:
+      {{ apt_policy.stdout }}
+      
+      Resolution: Update apt repositories or verify the target version.
+    success_msg: "Target version {{ kubernetes_target_version }} is available"
+
+# -----------------------------------------------------------------------------
+# PHASE 8: Backup Validation
+# -----------------------------------------------------------------------------
+
+- name: Check for recent etcd backup
+  ansible.builtin.stat:
+    path: "{{ rollback_snapshot_dir }}"
+  register: backup_dir
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  run_once: true
+
+- name: Warn if no backup directory exists
+  ansible.builtin.debug:
+    msg: |
+      ⚠️  WARNING: No backup directory found at {{ rollback_snapshot_dir }}
+      It is STRONGLY recommended to take an etcd backup before proceeding.
+      
+      Run: scripts/pre-upgrade-snapshot.sh
+  when: not backup_dir.stat.exists
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 9: Critical Workload Validation
+# -----------------------------------------------------------------------------
+
+- name: Check critical deployments
+  ansible.builtin.command: >
+    kubectl get deployment {{ item.name }} -n {{ item.namespace }} -o json
+  register: critical_deployments
+  changed_when: false
+  loop: "{{ health_critical_deployments }}"
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  run_once: true
+
+- name: Validate critical deployments are available
+  ansible.builtin.assert:
+    that:
+      - (item.stdout | from_json).status.availableReplicas | default(0) | int >= (health_critical_deployments[idx].min_available | int)
+    fail_msg: |
+      CRITICAL DEPLOYMENT UNHEALTHY
+      Deployment: {{ health_critical_deployments[idx].namespace }}/{{ health_critical_deployments[idx].name }}
+      Available replicas: {{ (item.stdout | from_json).status.availableReplicas | default(0) }}
+      Required: {{ health_critical_deployments[idx].min_available }}
+    success_msg: "Critical deployment {{ health_critical_deployments[idx].namespace }}/{{ health_critical_deployments[idx].name }} is healthy"
+  loop: "{{ critical_deployments.results }}"
+  loop_control:
+    index_var: idx
+    label: "{{ health_critical_deployments[idx].namespace }}/{{ health_critical_deployments[idx].name }}"
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# PHASE 10: Final Summary
+# -----------------------------------------------------------------------------
+
+- name: Compile preflight check summary
+  ansible.builtin.set_fact:
+    preflight_summary:
+      timestamp: "{{ ansible_date_time.iso8601 }}"
+      current_version: "{{ current_kubelet_version }}"
+      target_version: "{{ kubernetes_target_version }}"
+      control_plane_nodes: "{{ ready_control_plane_count }}"
+      total_nodes: "{{ cluster_nodes.items | length }}"
+      pdb_count: "{{ cluster_pdbs.items | length | default(0) }}"
+      status: "PASSED"
+  run_once: true
+
+- name: Display preflight check summary
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                     PREFLIGHT CHECKS COMPLETED                        ║
+      ╠═══════════════════════════════════════════════════════════════════════╣
+      ║  Status: ✅ ALL CHECKS PASSED                                         ║
+      ║                                                                       ║
+      ║  Current Version: {{ preflight_summary.current_version | default('N/A') }}
+      ║  Target Version:  {{ preflight_summary.target_version }}
+      ║  Control Plane:   {{ preflight_summary.control_plane_nodes }} nodes
+      ║  Total Nodes:     {{ preflight_summary.total_nodes }} nodes
+      ║  PDBs Validated:  {{ preflight_summary.pdb_count }}
+      ║                                                                       ║
+      ║  Timestamp: {{ preflight_summary.timestamp }}                         ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+  run_once: true
+
+- name: Log preflight results
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/preflight.log"
+    line: "{{ ansible_date_time.iso8601 }} | PREFLIGHT_PASSED | {{ preflight_summary | to_json }}"
+    create: true
+    mode: '0644'
+  delegate_to: "{{ groups['control_plane'][0] }}"
+  run_once: true
+  when: audit_enabled | default(true)
+

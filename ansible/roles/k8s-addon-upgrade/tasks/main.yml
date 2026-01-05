@@ -1,0 +1,102 @@
+---
+# =============================================================================
+# Kubernetes Add-on Upgrade
+# =============================================================================
+# Upgrades cluster add-ons in the correct order:
+# 1. CNI (networking foundation)
+# 2. CoreDNS (DNS resolution)
+# 3. CSI drivers (storage)
+# 4. Metrics Server
+# 5. Ingress controllers
+#
+# Each add-on is upgraded and validated before proceeding to the next.
+# =============================================================================
+
+- name: Display add-on upgrade banner
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                       ADD-ON UPGRADE STARTING                        ║
+      ║                                                                       ║
+      ║  Upgrade Order: CNI → CoreDNS → CSI → Metrics → Ingress             ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+  run_once: true
+
+- name: Log add-on upgrade start
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/upgrade.log"
+    line: "{{ ansible_date_time.iso8601 }} | ADDON_UPGRADE_START | addons={{ addon_upgrade_order | join(',') }}"
+    create: true
+    mode: '0644'
+  run_once: true
+  when: audit_enabled | default(true)
+
+# -----------------------------------------------------------------------------
+# PHASE 1: CNI Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Include CNI upgrade tasks
+  ansible.builtin.include_tasks: "cni/{{ cni_plugin }}.yml"
+  when: "'cni' in addon_upgrade_order"
+
+# -----------------------------------------------------------------------------
+# PHASE 2: CoreDNS Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Include CoreDNS upgrade tasks
+  ansible.builtin.include_tasks: coredns.yml
+  when: "'coredns' in addon_upgrade_order"
+
+# -----------------------------------------------------------------------------
+# PHASE 3: CSI Driver Upgrades
+# -----------------------------------------------------------------------------
+
+- name: Include CSI upgrade tasks
+  ansible.builtin.include_tasks: csi.yml
+  when: "'csi' in addon_upgrade_order"
+
+# -----------------------------------------------------------------------------
+# PHASE 4: Metrics Server Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Include Metrics Server upgrade tasks
+  ansible.builtin.include_tasks: metrics-server.yml
+  when: "'metrics-server' in addon_upgrade_order"
+
+# -----------------------------------------------------------------------------
+# PHASE 5: Ingress Controller Upgrade
+# -----------------------------------------------------------------------------
+
+- name: Include Ingress Controller upgrade tasks
+  ansible.builtin.include_tasks: "ingress/{{ ingress_controller }}.yml"
+  when: "'ingress' in addon_upgrade_order"
+
+# -----------------------------------------------------------------------------
+# Final Summary
+# -----------------------------------------------------------------------------
+
+- name: Display add-on upgrade summary
+  ansible.builtin.debug:
+    msg: |
+      ╔═══════════════════════════════════════════════════════════════════════╗
+      ║                    ADD-ON UPGRADE COMPLETE                           ║
+      ╠═══════════════════════════════════════════════════════════════════════╣
+      ║  Upgraded Add-ons:                                                   ║
+      {% for addon in addon_upgrade_order %}
+      ║    ✅ {{ addon }}
+      {% endfor %}
+      ║                                                                       ║
+      ║  Timestamp: {{ ansible_date_time.iso8601 }}                          ║
+      ╚═══════════════════════════════════════════════════════════════════════╝
+  run_once: true
+
+- name: Log add-on upgrade success
+  ansible.builtin.lineinfile:
+    path: "{{ audit_log_dir }}/upgrade.log"
+    line: "{{ ansible_date_time.iso8601 }} | ADDON_UPGRADE_SUCCESS | addons={{ addon_upgrade_order | join(',') }}"
+    create: true
+    mode: '0644'
+  run_once: true
+  when: audit_enabled | default(true)
+

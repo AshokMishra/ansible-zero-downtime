@@ -1,0 +1,119 @@
+---
+# =============================================================================
+# Flannel CNI Upgrade
+# =============================================================================
+# Upgrades Flannel CNI plugin.
+# Flannel uses manifest-based deployment.
+# =============================================================================
+
+- name: Display Flannel upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      FLANNEL CNI UPGRADE
+      Target Version: {{ cni_target_version }}
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Pre-upgrade validation
+- name: Check if Flannel is installed
+  ansible.builtin.command: kubectl get daemonset kube-flannel-ds -n kube-flannel
+  register: flannel_check
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Check alternate namespace
+  ansible.builtin.command: kubectl get daemonset kube-flannel-ds -n kube-system
+  register: flannel_check_alt
+  changed_when: false
+  failed_when: false
+  run_once: true
+  when: flannel_check.rc != 0
+
+- name: Set Flannel namespace
+  ansible.builtin.set_fact:
+    flannel_namespace: "{{ 'kube-flannel' if flannel_check.rc == 0 else 'kube-system' }}"
+  run_once: true
+
+- name: Skip if Flannel not installed
+  ansible.builtin.debug:
+    msg: "Flannel not found, skipping upgrade"
+  when: flannel_check.rc != 0 and flannel_check_alt.rc != 0
+  run_once: true
+
+- name: Upgrade Flannel
+  when: flannel_check.rc == 0 or flannel_check_alt.rc == 0
+  block:
+    # Get current version
+    - name: Get current Flannel version
+      ansible.builtin.shell: |
+        kubectl get daemonset kube-flannel-ds -n {{ flannel_namespace }} \
+          -o jsonpath='{.spec.template.spec.containers[0].image}' | \
+          grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+      register: current_flannel_version
+      changed_when: false
+      run_once: true
+
+    - name: Display current version
+      ansible.builtin.debug:
+        msg: "Current Flannel version: {{ current_flannel_version.stdout }}"
+      run_once: true
+
+    # Download and apply new manifest
+    - name: Download Flannel manifest
+      ansible.builtin.get_url:
+        url: "https://github.com/flannel-io/flannel/releases/download/v{{ cni_target_version }}/kube-flannel.yml"
+        dest: /tmp/flannel-{{ cni_target_version }}.yaml
+        mode: '0644'
+      run_once: true
+
+    - name: Apply Flannel manifest
+      ansible.builtin.command: kubectl apply -f /tmp/flannel-{{ cni_target_version }}.yaml
+      register: flannel_apply
+      run_once: true
+
+    # Wait for rollout
+    - name: Wait for Flannel rollout
+      ansible.builtin.command: >
+        kubectl rollout status daemonset/kube-flannel-ds
+        -n {{ flannel_namespace }}
+        --timeout=600s
+      run_once: true
+
+    # Validation
+    - name: Verify Flannel pods are running
+      ansible.builtin.command: kubectl get pods -n {{ flannel_namespace }} -l app=flannel -o json
+      register: flannel_pods
+      changed_when: false
+      run_once: true
+
+    - name: Validate all Flannel pods are Ready
+      ansible.builtin.assert:
+        that:
+          - (flannel_pods.stdout | from_json).items | length > 0
+          - (flannel_pods.stdout | from_json).items | selectattr('status.phase', 'eq', 'Running') | list | length == (flannel_pods.stdout | from_json).items | length
+        fail_msg: "Not all Flannel pods are running"
+        success_msg: "All Flannel pods are running"
+      run_once: true
+
+    - name: Get new Flannel version
+      ansible.builtin.shell: |
+        kubectl get daemonset kube-flannel-ds -n {{ flannel_namespace }} \
+          -o jsonpath='{.spec.template.spec.containers[0].image}' | \
+          grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+      register: new_flannel_version
+      changed_when: false
+      run_once: true
+
+    - name: Display Flannel upgrade result
+      ansible.builtin.debug:
+        msg: |
+          ══════════════════════════════════════════════════════════════════════════
+          FLANNEL CNI UPGRADE COMPLETE
+          Previous Version: {{ current_flannel_version.stdout }}
+          New Version: {{ new_flannel_version.stdout }}
+          Status: ✅ SUCCESS
+          ══════════════════════════════════════════════════════════════════════════
+      run_once: true
+

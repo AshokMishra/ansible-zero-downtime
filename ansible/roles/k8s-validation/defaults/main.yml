@@ -1,0 +1,12 @@
+---
+# =============================================================================
+# k8s-validation - Default Variables
+# =============================================================================
+
+# Fail playbook if any validation checks fail
+validation_fail_on_error: true
+
+# Audit settings
+audit_enabled: true
+audit_log_dir: "/var/log/k8s-upgrade"
+

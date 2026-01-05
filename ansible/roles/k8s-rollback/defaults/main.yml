@@ -1,0 +1,22 @@
+---
+# =============================================================================
+# k8s-rollback - Default Variables
+# =============================================================================
+
+# Target version to rollback to (REQUIRED)
+# rollback_target_version: "1.28.5"
+
+# Require confirmation before rollback
+rollback_require_confirmation: true
+
+# Restore etcd from snapshot (control plane only)
+rollback_restore_etcd: false
+
+# Snapshot settings
+rollback_snapshot_dir: "/var/lib/etcd-backup"
+rollback_snapshot_max_age: 24  # hours
+
+# Audit settings
+audit_enabled: true
+audit_log_dir: "/var/log/k8s-upgrade"
+

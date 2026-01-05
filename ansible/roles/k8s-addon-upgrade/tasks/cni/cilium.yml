@@ -1,0 +1,157 @@
+---
+# =============================================================================
+# Cilium CNI Upgrade
+# =============================================================================
+# Upgrades Cilium CNI plugin with zero downtime.
+# Cilium uses Helm for deployment and upgrades.
+# =============================================================================
+
+- name: Display Cilium upgrade info
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════════════════
+      CILIUM CNI UPGRADE
+      Target Version: {{ cni_target_version }}
+      ══════════════════════════════════════════════════════════════════════════
+  run_once: true
+
+# Pre-upgrade validation
+- name: Check if Cilium is installed
+  ansible.builtin.command: kubectl get deployment cilium-operator -n kube-system
+  register: cilium_check
+  changed_when: false
+  failed_when: false
+  run_once: true
+
+- name: Skip if Cilium not installed
+  ansible.builtin.debug:
+    msg: "Cilium not found, skipping upgrade"
+  when: cilium_check.rc != 0
+  run_once: true
+
+- name: Upgrade Cilium
+  when: cilium_check.rc == 0
+  block:
+    # Get current version
+    - name: Get current Cilium version
+      ansible.builtin.shell: |
+        kubectl get deployment cilium-operator -n kube-system \
+          -o jsonpath='{.spec.template.spec.containers[0].image}' | \
+          grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+      register: current_cilium_version
+      changed_when: false
+      run_once: true
+
+    - name: Display current version
+      ansible.builtin.debug:
+        msg: "Current Cilium version: {{ current_cilium_version.stdout }}"
+      run_once: true
+
+    # Check for Helm installation
+    - name: Check if Helm is available
+      ansible.builtin.command: helm version
+      register: helm_check
+      changed_when: false
+      failed_when: false
+      run_once: true
+
+    # Helm-based upgrade
+    - name: Upgrade Cilium via Helm
+      when: helm_check.rc == 0
+      block:
+        - name: Add Cilium Helm repo
+          ansible.builtin.command: helm repo add cilium https://helm.cilium.io/
+          changed_when: false
+          run_once: true
+
+        - name: Update Helm repos
+          ansible.builtin.command: helm repo update
+          changed_when: false
+          run_once: true
+
+        - name: Upgrade Cilium
+          ansible.builtin.command: >
+            helm upgrade cilium cilium/cilium
+            --namespace kube-system
+            --version {{ cni_target_version }}
+            --wait
+            --timeout 600s
+          register: cilium_upgrade
+          run_once: true
+
+    # Cilium CLI upgrade (alternative method)
+    - name: Upgrade via Cilium CLI
+      when: helm_check.rc != 0
+      block:
+        - name: Check for cilium CLI
+          ansible.builtin.command: cilium version
+          register: cilium_cli_check
+          changed_when: false
+          failed_when: false
+          run_once: true
+
+        - name: Upgrade using cilium CLI
+          ansible.builtin.command: cilium upgrade --version {{ cni_target_version }}
+          when: cilium_cli_check.rc == 0
+          run_once: true
+
+    # Wait for rollout
+    - name: Wait for Cilium operator rollout
+      ansible.builtin.command: >
+        kubectl rollout status deployment/cilium-operator
+        -n kube-system
+        --timeout=300s
+      run_once: true
+
+    - name: Wait for Cilium agent rollout
+      ansible.builtin.command: >
+        kubectl rollout status daemonset/cilium
+        -n kube-system
+        --timeout=600s
+      run_once: true
+
+    # Validation
+    - name: Verify Cilium pods are running
+      ansible.builtin.command: kubectl get pods -n kube-system -l k8s-app=cilium -o json
+      register: cilium_pods
+      changed_when: false
+      run_once: true
+
+    - name: Validate all Cilium pods are Ready
+      ansible.builtin.assert:
+        that:
+          - (cilium_pods.stdout | from_json).items | length > 0
+          - (cilium_pods.stdout | from_json).items | selectattr('status.phase', 'eq', 'Running') | list | length == (cilium_pods.stdout | from_json).items | length
+        fail_msg: "Not all Cilium pods are running"
+        success_msg: "All Cilium pods are running"
+      run_once: true
+
+    # Connectivity test
+    - name: Run Cilium connectivity test
+      ansible.builtin.command: cilium connectivity test --single-node
+      register: connectivity_test
+      changed_when: false
+      failed_when: false
+      run_once: true
+      when: cilium_cli_check.rc == 0
+
+    - name: Get new Cilium version
+      ansible.builtin.shell: |
+        kubectl get deployment cilium-operator -n kube-system \
+          -o jsonpath='{.spec.template.spec.containers[0].image}' | \
+          grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown"
+      register: new_cilium_version
+      changed_when: false
+      run_once: true
+
+    - name: Display Cilium upgrade result
+      ansible.builtin.debug:
+        msg: |
+          ══════════════════════════════════════════════════════════════════════════
+          CILIUM CNI UPGRADE COMPLETE
+          Previous Version: {{ current_cilium_version.stdout }}
+          New Version: {{ new_cilium_version.stdout }}
+          Status: ✅ SUCCESS
+          ══════════════════════════════════════════════════════════════════════════
+      run_once: true
+

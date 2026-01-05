@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: k8s-control-plane-upgrade
+  author: SRE Team
+  description: Zero-downtime control plane upgrade for Kubernetes
+  license: Apache-2.0
+  min_ansible_version: "2.12"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - focal
+        - jammy
+  galaxy_tags:
+    - kubernetes
+    - upgrade
+    - control-plane
+    - kubeadm
+
+dependencies:
+  - role: k8s-preflight-checks
+    when: not skip_preflight_checks | default(false)
+
